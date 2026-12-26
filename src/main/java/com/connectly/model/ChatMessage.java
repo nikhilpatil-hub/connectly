@@ -1,5 +1,7 @@
 package com.connectly.model;
 
+import com.connectly.util.FileSecurityUtil;
+
 import java.sql.Timestamp;
 import java.text.SimpleDateFormat;
 
@@ -11,6 +13,10 @@ public class ChatMessage {
     private String recipientName;
     private String messageType;
     private String content;
+    private String attachmentName;
+    private String attachmentStoredName;
+    private String attachmentMime;
+    private Long attachmentSize;
     private Timestamp createdAt;
 
     public ChatMessage() {}
@@ -37,6 +43,30 @@ public class ChatMessage {
 
     public String getContent() { return content; }
     public void setContent(String content) { this.content = content; }
+
+    public String getAttachmentName() { return attachmentName; }
+    public void setAttachmentName(String attachmentName) { this.attachmentName = attachmentName; }
+
+    public String getAttachmentStoredName() { return attachmentStoredName; }
+    public void setAttachmentStoredName(String attachmentStoredName) { this.attachmentStoredName = attachmentStoredName; }
+
+    public String getAttachmentMime() { return attachmentMime; }
+    public void setAttachmentMime(String attachmentMime) { this.attachmentMime = attachmentMime; }
+
+    public Long getAttachmentSize() { return attachmentSize; }
+    public void setAttachmentSize(Long attachmentSize) { this.attachmentSize = attachmentSize; }
+
+    public boolean hasAttachment() {
+        return attachmentStoredName != null && !attachmentStoredName.isBlank();
+    }
+
+    public boolean isImageAttachment() {
+        return attachmentMime != null && attachmentMime.toLowerCase().startsWith("image/");
+    }
+
+    public String getFormattedAttachmentSize() {
+        return attachmentSize != null && attachmentSize > 0 ? FileSecurityUtil.formatSize(attachmentSize) : "";
+    }
 
     public Timestamp getCreatedAt() { return createdAt; }
     public void setCreatedAt(Timestamp createdAt) { this.createdAt = createdAt; }

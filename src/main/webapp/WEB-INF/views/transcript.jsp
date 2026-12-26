@@ -39,6 +39,26 @@
                                 <span style="font-size:0.78rem; color:var(--text-muted);">${msg.formattedDateTime}</span>
                             </div>
                             <div style="font-size:0.94rem; white-space:pre-wrap;"><c:out value="${msg.content}"/></div>
+                            <c:if test="${msg.hasAttachment()}">
+                                <div style="margin-top:8px;">
+                                    <c:choose>
+                                        <c:when test="${msg.imageAttachment}">
+                                            <a href="${pageContext.request.contextPath}/api/attachment/${msg.attachmentStoredName}" target="_blank">
+                                                <img src="${pageContext.request.contextPath}/api/attachment/${msg.attachmentStoredName}"
+                                                     alt="<c:out value='${msg.attachmentName}'/>"
+                                                     style="max-width:260px; max-height:180px; border-radius:8px; border:1px solid var(--border);">
+                                            </a>
+                                        </c:when>
+                                        <c:otherwise>
+                                            <a href="${pageContext.request.contextPath}/api/attachment/${msg.attachmentStoredName}"
+                                               class="btn btn-secondary btn-sm" target="_blank">
+                                                <i class="fa-solid fa-paperclip"></i>
+                                                <c:out value="${msg.attachmentName}"/> (${msg.formattedAttachmentSize})
+                                            </a>
+                                        </c:otherwise>
+                                    </c:choose>
+                                </div>
+                            </c:if>
                         </div>
                     </c:forEach>
                 </div>

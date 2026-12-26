@@ -11,6 +11,7 @@ public class Meeting {
     private String hostName;
     private String passcode;
     private boolean locked;
+    private boolean waitingRoom;
     private boolean active;
     private Timestamp scheduledAt;
     private Timestamp endedAt;
@@ -44,6 +45,9 @@ public class Meeting {
 
     public boolean isLocked() { return locked; }
     public void setLocked(boolean locked) { this.locked = locked; }
+
+    public boolean isWaitingRoom() { return waitingRoom; }
+    public void setWaitingRoom(boolean waitingRoom) { this.waitingRoom = waitingRoom; }
 
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }

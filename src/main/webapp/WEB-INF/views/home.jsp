@@ -149,6 +149,7 @@
                                             <span class="code-pill"><c:out value="${m.meetingCode}"/></span>
                                             <span><i class="fa-regular fa-calendar"></i> <fmt:formatDate value="${m.scheduledAt}" pattern="dd MMM yyyy, hh:mm a"/></span>
                                             <c:if test="${m.passcodeProtected}"><span class="badge badge-lock"><i class="fa-solid fa-key"></i> Passcode</span></c:if>
+                                            <c:if test="${m.waitingRoom}"><span class="badge badge-participant"><i class="fa-solid fa-door-open"></i> Waiting Room</span></c:if>
                                             <c:if test="${liveCounts[m.meetingCode] > 0}">
                                                 <span class="badge badge-live">${liveCounts[m.meetingCode]} Live</span>
                                             </c:if>
@@ -162,7 +163,7 @@
                                 <c:if test="${not empty m.description}">
                                     <div style="font-size:0.84rem; color:var(--text-muted);"><c:out value="${m.description}"/></div>
                                 </c:if>
-                                <div style="display:flex; gap:8px; margin-top:4px;">
+                                <div style="display:flex; gap:8px; margin-top:4px; flex-wrap:wrap;">
                                     <a href="${pageContext.request.contextPath}/lobby/${m.meetingCode}" class="btn btn-primary btn-sm" style="flex:1;">
                                         <i class="fa-solid fa-video"></i> Start / Join
                                     </a>
@@ -170,6 +171,9 @@
                                             onclick="copyInvite('${pageContext.request.contextPath}/lobby/${m.meetingCode}')">
                                         <i class="fa-regular fa-copy"></i> Copy Link
                                     </button>
+                                    <a href="${pageContext.request.contextPath}/calendar/${m.meetingCode}.ics" class="btn btn-ghost btn-sm" title="Add to Calendar (.ics)">
+                                        <i class="fa-regular fa-calendar-plus"></i>
+                                    </a>
                                     <a href="${pageContext.request.contextPath}/chat?room=${m.meetingCode}" class="btn btn-ghost btn-sm" title="Open Room Chat">
                                         <i class="fa-regular fa-comments"></i>
                                     </a>
@@ -204,6 +208,10 @@
             <div class="form-group">
                 <label class="form-label">Passcode (Optional)</label>
                 <input class="form-control" type="text" name="passcode" placeholder="Leave blank for open room">
+            </div>
+            <div class="form-group" style="display:flex; align-items:center; gap:10px;">
+                <input type="checkbox" id="instantWaitingRoom" name="waitingRoom" style="width:17px; height:17px;">
+                <label for="instantWaitingRoom" style="font-size:0.88rem; cursor:pointer;">Enable Waiting Room (host approves each guest)</label>
             </div>
             <div style="display:flex; justify-content:flex-end; gap:8px;">
                 <button type="button" class="btn btn-ghost" onclick="closeModal('newMeetingModal')">Cancel</button>
@@ -256,6 +264,10 @@
             <div class="form-group">
                 <label class="form-label">Passcode (Optional)</label>
                 <input class="form-control" type="text" name="passcode" placeholder="Protect meeting with a passcode">
+            </div>
+            <div class="form-group" style="display:flex; align-items:center; gap:10px;">
+                <input type="checkbox" id="scheduleWaitingRoom" name="waitingRoom" style="width:17px; height:17px;">
+                <label for="scheduleWaitingRoom" style="font-size:0.88rem; cursor:pointer;">Enable Waiting Room</label>
             </div>
             <div style="display:flex; justify-content:flex-end; gap:8px;">
                 <button type="button" class="btn btn-ghost" onclick="closeModal('scheduleModal')">Cancel</button>

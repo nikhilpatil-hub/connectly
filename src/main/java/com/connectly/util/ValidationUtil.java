@@ -46,4 +46,27 @@ public final class ValidationUtil {
     public static String escapeCsvOrTxt(String s) {
         return s == null ? "" : s.replace("\r", "");
     }
+
+    /** Neutralizes spreadsheet formula injection (=, +, -, @, tab) and RFC-4180 quotes CSV values. */
+    public static String sanitizeCsvCell(String s) {
+        if (s == null) return "\"\"";
+        String clean = s.replace("\r", " ").replace("\n", " ");
+        if (!clean.isEmpty()) {
+            char first = clean.charAt(0);
+            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t') {
+                clean = "'" + clean;
+            }
+        }
+        return "\"" + clean.replace("\"", "\"\"") + "\"";
+    }
+
+    /** Escapes text values for RFC 5545 (.ics) calendar invites. */
+    public static String escapeIcsText(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace(";", "\\;")
+                .replace(",", "\\,")
+                .replace("\r", "")
+                .replace("\n", "\\n");
+    }
 }

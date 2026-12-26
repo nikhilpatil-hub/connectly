@@ -185,12 +185,16 @@
 
             switch (msg.type) {
                 case 'welcome':
+                    const wOverlay = document.getElementById('waitingOverlay');
+                    if (wOverlay) wOverlay.classList.remove('open');
                     myPeerId = msg.peerId;
                     myAvatarColor = msg.avatarColor || '#f97316';
                     isHost = Boolean(msg.isHost);
                     isLocked = Boolean(msg.isLocked);
+                    window._connectlyWaitingEnabled = Boolean(msg.waitingRoom);
                     if (msg.meetingTitle) meetTitleEl.textContent = msg.meetingTitle;
                     updateLockUI();
+                    updateWaitingUI();
                     if (isHost) hostToolbar.style.display = 'flex';
 
                     peers.set(myPeerId, {
@@ -205,9 +209,21 @@
                         isLocal: true
                     });
 
-                    // Render persisted JDBC chat history
+                    // Sync pending Waiting Room requests for hosts
+                    if (isHost && Array.isArray(msg.pendingPeers)) {
+                        window._connectlyPending.clear();
+                        msg.pendingPeers.forEach(wp => window._connectlyPending.set(wp.peerId, wp));
+                        renderWaitingQueue();
+                    }
+
+                    // Render persisted JDBC chat history (including file attachments)
                     if (Array.isArray(msg.chatHistory)) {
                         msg.chatHistory.forEach(item => appendChatMessage(item, true));
+                    }
+
+                    // Sync collaborative whiteboard snapshot for late joiners
+                    if (window.ConnectlyWhiteboard && Array.isArray(msg.whiteboard)) {
+                        window.ConnectlyWhiteboard.syncSnapshot(msg.whiteboard);
                     }
 
                     // Render local tile first
@@ -292,6 +308,56 @@
                 case 'meeting-ended':
                     showToast(`The host (${msg.by}) ended the meeting.`, 'info', 5000);
                     cleanupAndExit(true);
+                    break;
+
+                case 'waiting-pending':
+                    const overlayEl = document.getElementById('waitingOverlay');
+                    if (overlayEl) overlayEl.classList.add('open');
+                    connStatus.textContent = 'In Waiting Room';
+                    connStatus.style.color = '#facc15';
+                    break;
+
+                case 'waiting-request':
+                    if (isHost && msg.peer) {
+                        window._connectlyPending.set(msg.peer.peerId, msg.peer);
+                        renderWaitingQueue();
+                        showToast(`${msg.peer.displayName} is waiting to join!`, 'info', 5000);
+                    }
+                    break;
+
+                case 'waiting-removed':
+                    window._connectlyPending.delete(msg.peerId);
+                    renderWaitingQueue();
+                    break;
+
+                case 'waiting-rejected':
+                    showToast(`The host (${msg.by}) declined your request to join.`, 'error', 5000);
+                    setTimeout(() => { window.location.href = `${ctx}/lobby/${roomCode}`; }, 1800);
+                    break;
+
+                case 'waiting-room-state':
+                    window._connectlyWaitingEnabled = Boolean(msg.waitingRoom);
+                    updateWaitingUI();
+                    showToast(window._connectlyWaitingEnabled ? 'Waiting Room enabled.' : 'Waiting Room disabled.', 'info');
+                    break;
+
+                case 'wb-stroke':
+                    if (window.ConnectlyWhiteboard) {
+                        window.ConnectlyWhiteboard.addRemoteStroke(msg.stroke);
+                    }
+                    break;
+
+                case 'wb-sync':
+                    if (window.ConnectlyWhiteboard) {
+                        window.ConnectlyWhiteboard.syncSnapshot(msg.whiteboard);
+                    }
+                    break;
+
+                case 'wb-clear':
+                    if (window.ConnectlyWhiteboard) {
+                        window.ConnectlyWhiteboard.clearLocal();
+                    }
+                    showToast(`${msg.by || 'Someone'} cleared the whiteboard.`, 'info');
                     break;
 
                 case 'error':
@@ -809,13 +875,80 @@
         setTimeout(() => el.remove(), 2900);
     }
 
+    window._connectlyPending = new Map();
+    window._connectlyWaitingEnabled = false;
+
     function updateLockUI() {
         lockBadge.style.display = isLocked ? 'inline-flex' : 'none';
         if (toggleLockBtn) {
             toggleLockBtn.innerHTML = isLocked
-                ? '<i class="fa-solid fa-lock-open"></i> Unlock Room'
-                : '<i class="fa-solid fa-lock"></i> Lock Room';
+                ? '<i class="fa-solid fa-lock-open"></i> Unlock'
+                : '<i class="fa-solid fa-lock"></i> Lock';
         }
+    }
+
+    function updateWaitingUI() {
+        const wBadge = document.getElementById('waitingBadge');
+        const wBtn = document.getElementById('toggleWaitingBtn');
+        if (wBadge) wBadge.style.display = window._connectlyWaitingEnabled ? 'inline-flex' : 'none';
+        if (wBtn) {
+            wBtn.classList.toggle('btn-primary', window._connectlyWaitingEnabled);
+            wBtn.classList.toggle('btn-secondary', !window._connectlyWaitingEnabled);
+            wBtn.innerHTML = window._connectlyWaitingEnabled
+                ? '<i class="fa-solid fa-door-closed"></i> Waiting ON'
+                : '<i class="fa-solid fa-door-open"></i> Waiting';
+        }
+    }
+
+    function renderWaitingQueue() {
+        const box = document.getElementById('waitingQueueBox');
+        const listEl = document.getElementById('waitingQueueList');
+        const countEl = document.getElementById('waitingCount');
+        const pplBadge = document.getElementById('waitingPeopleBadge');
+        if (!box || !listEl) return;
+
+        const items = Array.from(window._connectlyPending.values());
+        if (countEl) countEl.textContent = String(items.length);
+        if (pplBadge) {
+            pplBadge.textContent = String(items.length);
+            pplBadge.classList.toggle('show', items.length > 0);
+        }
+        box.classList.toggle('has-items', items.length > 0);
+        listEl.innerHTML = '';
+
+        items.forEach(wp => {
+            const row = document.createElement('div');
+            row.className = 'waiting-queue-item';
+            const nm = document.createElement('span');
+            nm.textContent = wp.displayName;
+            nm.style.fontWeight = '600';
+
+            const actions = document.createElement('div');
+            actions.style.display = 'flex';
+            actions.style.gap = '4px';
+
+            const admit = document.createElement('button');
+            admit.type = 'button';
+            admit.className = 'btn btn-primary btn-sm';
+            admit.style.padding = '3px 7px';
+            admit.style.fontSize = '0.7rem';
+            admit.textContent = 'Admit';
+            admit.onclick = () => sendWs({ type: 'host-action', action: 'admit-peer', targetPeerId: wp.peerId });
+
+            const reject = document.createElement('button');
+            reject.type = 'button';
+            reject.className = 'btn btn-danger btn-sm';
+            reject.style.padding = '3px 7px';
+            reject.style.fontSize = '0.7rem';
+            reject.textContent = 'Deny';
+            reject.onclick = () => sendWs({ type: 'host-action', action: 'reject-peer', targetPeerId: wp.peerId });
+
+            actions.appendChild(admit);
+            actions.appendChild(reject);
+            row.appendChild(nm);
+            row.appendChild(actions);
+            listEl.appendChild(row);
+        });
     }
 
     function cleanupAndExit(skipConfirm) {
@@ -830,7 +963,7 @@
     }
 
     // -------------------------------------------------------------------------
-    // Chat (Group + Private DM + Typing Indicator + Unread Badge)
+    // Chat (Group + Private DM + Attachments + Typing Indicator + Unread Badge)
     // -------------------------------------------------------------------------
     function appendChatMessage(msg, isHistory) {
         const isMine = (msg.senderPeerId && msg.senderPeerId === myPeerId)
@@ -858,6 +991,33 @@
         const bubble = document.createElement('div');
         bubble.className = 'chat-bubble';
         bubble.textContent = msg.content || '';
+
+        if (msg.attachmentStoredName) {
+            const url = `${ctx}/api/attachment/${encodeURIComponent(msg.attachmentStoredName)}`;
+            if (msg.isImage) {
+                const a = document.createElement('a');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                const img = document.createElement('img');
+                img.src = url;
+                img.alt = msg.attachmentName || 'Image';
+                img.className = 'chat-att-img';
+                a.appendChild(img);
+                bubble.appendChild(a);
+            } else {
+                const a = document.createElement('a');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                a.className = 'chat-att-file';
+                a.innerHTML = '<i class="fa-solid fa-paperclip"></i> ';
+                const fn = document.createElement('span');
+                fn.textContent = `${msg.attachmentName || 'File'} (${msg.attachmentSize || ''})`;
+                a.appendChild(fn);
+                bubble.appendChild(a);
+            }
+        }
 
         div.appendChild(head);
         div.appendChild(bubble);
@@ -1127,11 +1287,60 @@
 
     if (muteAllBtn) muteAllBtn.addEventListener('click', () => sendWs({ type: 'host-action', action: 'mute-all' }));
     if (toggleLockBtn) toggleLockBtn.addEventListener('click', () => sendWs({ type: 'host-action', action: 'toggle-lock' }));
+    const toggleWaitingBtn = document.getElementById('toggleWaitingBtn');
+    if (toggleWaitingBtn) toggleWaitingBtn.addEventListener('click', () => sendWs({ type: 'host-action', action: 'toggle-waiting-room' }));
+    const admitAllBtn = document.getElementById('admitAllBtn');
+    if (admitAllBtn) admitAllBtn.addEventListener('click', () => sendWs({ type: 'host-action', action: 'admit-all' }));
     if (endMeetingAllBtn) endMeetingAllBtn.addEventListener('click', () => {
         if (confirm('End this meeting for all participants?')) {
             sendWs({ type: 'host-action', action: 'end-meeting' });
         }
     });
+
+    const whiteboardBtn = document.getElementById('whiteboardBtn');
+    if (whiteboardBtn && window.ConnectlyWhiteboard) {
+        whiteboardBtn.addEventListener('click', () => window.ConnectlyWhiteboard.toggle());
+    }
+
+    // Secure multipart file upload inside meeting chat
+    const chatAttachBtn = document.getElementById('chatAttachBtn');
+    const chatFileInput = document.getElementById('chatFileInput');
+    if (chatAttachBtn && chatFileInput) {
+        chatAttachBtn.addEventListener('click', () => chatFileInput.click());
+        chatFileInput.addEventListener('change', async () => {
+            const file = chatFileInput.files && chatFileInput.files[0];
+            if (!file) return;
+            const recipientPeerId = chatRecipient.value || 'everyone';
+            const recipientPeer = recipientPeerId !== 'everyone' ? peers.get(recipientPeerId) : null;
+            const fd = new FormData();
+            fd.append('roomCode', roomCode);
+            fd.append('senderName', displayName);
+            fd.append('recipientName', recipientPeer ? recipientPeer.displayName : 'everyone');
+            fd.append('caption', chatInput.value.trim() || `Shared a file: ${file.name}`);
+            fd.append('file', file);
+            chatAttachBtn.disabled = true;
+            try {
+                const res = await fetch(`${ctx}/api/upload-attachment`, { method: 'POST', body: fd });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    showToast(data.error || 'Upload failed.', 'error');
+                } else {
+                    chatInput.value = '';
+                    sendWs({
+                        type: 'file-message',
+                        storedName: data.attachmentStoredName,
+                        recipientPeerId
+                    });
+                    showToast(`Shared ${data.attachmentName}`, 'success');
+                }
+            } catch (err) {
+                showToast('Upload error: ' + err.message, 'error');
+            } finally {
+                chatAttachBtn.disabled = false;
+                chatFileInput.value = '';
+            }
+        });
+    }
 
     // Keyboard Shortcuts
     document.addEventListener('keydown', (e) => {
@@ -1139,6 +1348,7 @@
         const k = e.key.toLowerCase();
         if (k === 'm') toggleMic();
         else if (k === 'v') toggleCam();
+        else if (k === 'w' && window.ConnectlyWhiteboard) window.ConnectlyWhiteboard.toggle();
         else if (k === 'h') toggleHand();
         else if (k === 's') toggleScreenShare();
         else if (k === 'c') chatToggleBtn.click();
@@ -1151,6 +1361,9 @@
 
     // Boot
     (async function boot() {
+        if (window.ConnectlyWhiteboard) {
+            window.ConnectlyWhiteboard.init(sendWs);
+        }
         await initLocalMedia(prefCamDevice || undefined, prefMicDevice || undefined);
         connectWebSocket();
     })();

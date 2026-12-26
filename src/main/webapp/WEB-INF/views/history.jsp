@@ -57,7 +57,10 @@
                                     </td>
                                     <td style="text-align:right; white-space:nowrap;">
                                         <a href="${pageContext.request.contextPath}/lobby/${h.meetingCode}" class="btn btn-primary btn-sm">Rejoin</a>
-                                        <a href="${pageContext.request.contextPath}/transcript/${h.meetingCode}?download=1" class="btn btn-ghost btn-sm" title="Download Chat">
+                                        <a href="${pageContext.request.contextPath}/attendance/${h.meetingCode}.csv" class="btn btn-secondary btn-sm" title="Download Attendance CSV">
+                                            <i class="fa-solid fa-file-csv"></i>
+                                        </a>
+                                        <a href="${pageContext.request.contextPath}/transcript/${h.meetingCode}?download=1" class="btn btn-ghost btn-sm" title="Download Chat Transcript">
                                             <i class="fa-solid fa-download"></i>
                                         </a>
                                         <form action="${pageContext.request.contextPath}/history/delete" method="post" style="display:inline;"

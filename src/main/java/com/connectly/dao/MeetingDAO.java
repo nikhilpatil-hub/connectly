@@ -16,6 +16,36 @@ import java.util.List;
 
 public class MeetingDAO {
 
+    /** DTO returned for host attendance CSV export reports. */
+    public static class AttendanceRecord {
+        private final String userName;
+        private final String username;
+        private final String email;
+        private final String role;
+        private final Timestamp joinedAt;
+        private final Timestamp leftAt;
+        private final int durationSeconds;
+
+        public AttendanceRecord(String userName, String username, String email, String role,
+                                Timestamp joinedAt, Timestamp leftAt, int durationSeconds) {
+            this.userName = userName;
+            this.username = username;
+            this.email = email;
+            this.role = role;
+            this.joinedAt = joinedAt;
+            this.leftAt = leftAt;
+            this.durationSeconds = durationSeconds;
+        }
+
+        public String getUserName() { return userName; }
+        public String getUsername() { return username; }
+        public String getEmail() { return email; }
+        public String getRole() { return role; }
+        public Timestamp getJoinedAt() { return joinedAt; }
+        public Timestamp getLeftAt() { return leftAt; }
+        public int getDurationSeconds() { return durationSeconds; }
+    }
+
     public Meeting findByCode(String code) throws SQLException {
         String sql = "SELECT m.*, u.name AS host_name, "
                 + "(SELECT COUNT(*) FROM messages msg WHERE msg.meeting_code = m.meeting_code) AS msg_count "
@@ -31,8 +61,8 @@ public class MeetingDAO {
     }
 
     public Meeting create(Meeting meeting) throws SQLException {
-        String sql = "INSERT INTO meetings (meeting_code, title, description, host_user_id, passcode, is_locked, is_active, scheduled_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO meetings (meeting_code, title, description, host_user_id, passcode, is_locked, waiting_room, is_active, scheduled_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (Connection conn = DBConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, meeting.getMeetingCode());
@@ -49,11 +79,12 @@ public class MeetingDAO {
                 ps.setNull(5, Types.VARCHAR);
             }
             ps.setInt(6, meeting.isLocked() ? 1 : 0);
-            ps.setInt(7, meeting.isActive() ? 1 : 0);
+            ps.setInt(7, meeting.isWaitingRoom() ? 1 : 0);
+            ps.setInt(8, meeting.isActive() ? 1 : 0);
             if (meeting.getScheduledAt() != null) {
-                ps.setTimestamp(8, meeting.getScheduledAt());
+                ps.setTimestamp(9, meeting.getScheduledAt());
             } else {
-                ps.setNull(8, Types.TIMESTAMP);
+                ps.setNull(9, Types.TIMESTAMP);
             }
             ps.executeUpdate();
             try (ResultSet keys = ps.getGeneratedKeys()) {
@@ -77,6 +108,7 @@ public class MeetingDAO {
         m.setHostUserId(hostUserId);
         m.setActive(true);
         m.setLocked(false);
+        m.setWaitingRoom(false);
         return create(m);
     }
 
@@ -85,6 +117,16 @@ public class MeetingDAO {
         try (Connection conn = DBConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, locked ? 1 : 0);
+            ps.setString(2, code);
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    public boolean setWaitingRoom(String code, boolean enabled) throws SQLException {
+        String sql = "UPDATE meetings SET waiting_room = ? WHERE LOWER(meeting_code) = LOWER(?)";
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, enabled ? 1 : 0);
             ps.setString(2, code);
             return ps.executeUpdate() > 0;
         }
@@ -223,6 +265,32 @@ public class MeetingDAO {
         return list;
     }
 
+    public List<AttendanceRecord> getAttendanceForMeeting(String meetingCode) throws SQLException {
+        String sql = "SELECT u.name AS user_name, u.username, u.email, h.role, h.joined_at, h.left_at, h.duration_seconds "
+                + "FROM meeting_history h JOIN users u ON h.user_id = u.id "
+                + "WHERE LOWER(h.meeting_code) = LOWER(?) "
+                + "ORDER BY h.joined_at ASC";
+        List<AttendanceRecord> list = new ArrayList<>();
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, meetingCode);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(new AttendanceRecord(
+                            rs.getString("user_name"),
+                            rs.getString("username"),
+                            rs.getString("email"),
+                            rs.getString("role"),
+                            rs.getTimestamp("joined_at"),
+                            rs.getTimestamp("left_at"),
+                            rs.getInt("duration_seconds")
+                    ));
+                }
+            }
+        }
+        return list;
+    }
+
     public boolean deleteHistoryEntry(int historyId, int userId) throws SQLException {
         String sql = "DELETE FROM meeting_history WHERE id = ? AND user_id = ?";
         try (Connection conn = DBConnection.getConnection();
@@ -234,18 +302,15 @@ public class MeetingDAO {
     }
 
     public int countHostedByUser(int userId) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM meetings WHERE host_user_id = ?";
-        return queryInt(sql, userId);
+        return queryInt("SELECT COUNT(*) FROM meetings WHERE host_user_id = ?", userId);
     }
 
     public int countJoinedByUser(int userId) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM meeting_history WHERE user_id = ?";
-        return queryInt(sql, userId);
+        return queryInt("SELECT COUNT(*) FROM meeting_history WHERE user_id = ?", userId);
     }
 
     public int countUpcomingByUser(int userId) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM meetings WHERE host_user_id = ? AND scheduled_at IS NOT NULL AND is_active = 1";
-        return queryInt(sql, userId);
+        return queryInt("SELECT COUNT(*) FROM meetings WHERE host_user_id = ? AND scheduled_at IS NOT NULL AND is_active = 1", userId);
     }
 
     private int queryInt(String sql, int userId) throws SQLException {
@@ -269,6 +334,7 @@ public class MeetingDAO {
         m.setHostName(rs.getString("host_name"));
         m.setPasscode(rs.getString("passcode"));
         m.setLocked(rs.getInt("is_locked") == 1);
+        m.setWaitingRoom(rs.getInt("waiting_room") == 1);
         m.setActive(rs.getInt("is_active") == 1);
         m.setScheduledAt(rs.getTimestamp("scheduled_at"));
         m.setEndedAt(rs.getTimestamp("ended_at"));

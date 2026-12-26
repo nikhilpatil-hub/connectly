@@ -1,0 +1,40 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: connectly-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: connectly
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-connectly123}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD:-connectly123}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  connectly:
+    build: .
+    container_name: connectly-app
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DB_DRIVER: com.mysql.cj.jdbc.Driver
+      DB_URL: jdbc:mysql://mysql:3306/connectly?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-connectly123}
+      UPLOAD_DIR: /var/lib/connectly/uploads
+    volumes:
+      - connectly_uploads:/var/lib/connectly/uploads
+    ports:
+      - "8080:8080"
+
+volumes:
+  mysql_data:
+  connectly_uploads:

@@ -62,6 +62,8 @@ public class HomeServlet extends HttpServlet {
             if ("/meetings/create".equals(path)) {
                 String title = ValidationUtil.trim(req.getParameter("title"));
                 String passcode = ValidationUtil.trim(req.getParameter("passcode"));
+                boolean waitingRoom = "on".equalsIgnoreCase(req.getParameter("waitingRoom"))
+                        || "true".equalsIgnoreCase(req.getParameter("waitingRoom"));
                 String code = MeetingCodeUtil.generate();
 
                 Meeting m = new Meeting();
@@ -70,6 +72,7 @@ public class HomeServlet extends HttpServlet {
                 m.setDescription("Instant video conference room");
                 m.setHostUserId(userId);
                 m.setPasscode(passcode.isEmpty() ? null : passcode);
+                m.setWaitingRoom(waitingRoom);
                 m.setActive(true);
                 m.setLocked(false);
                 meetingDAO.create(m);
@@ -83,6 +86,8 @@ public class HomeServlet extends HttpServlet {
                 String description = ValidationUtil.trim(req.getParameter("description"));
                 String scheduledAtRaw = ValidationUtil.trim(req.getParameter("scheduledAt"));
                 String passcode = ValidationUtil.trim(req.getParameter("passcode"));
+                boolean waitingRoom = "on".equalsIgnoreCase(req.getParameter("waitingRoom"))
+                        || "true".equalsIgnoreCase(req.getParameter("waitingRoom"));
 
                 if (title.isEmpty()) {
                     FlashUtil.setError(req, "Please enter a meeting title.");
@@ -100,6 +105,7 @@ public class HomeServlet extends HttpServlet {
                 m.setDescription(description);
                 m.setHostUserId(userId);
                 m.setPasscode(passcode.isEmpty() ? null : passcode);
+                m.setWaitingRoom(waitingRoom);
                 m.setActive(true);
                 m.setLocked(false);
                 m.setScheduledAt(scheduledAt);

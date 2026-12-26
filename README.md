@@ -1,131 +1,150 @@
-# Connectly — Video Conferencing & Live Chat Platform (Classic Java / Tomcat 10.1)
+# Connectly — Real-Time Video Conferencing & Collaboration Platform
 
-Pure **Classic Java Full Stack** video conferencing & real-time chat platform — **NO Spring Boot!**
+![Java](https://img.shields.io/badge/Java-17-orange?logo=openjdk)
+![Jakarta EE](https://img.shields.io/badge/Jakarta%20EE-10-blue)
+![Apache Tomcat](https://img.shields.io/badge/Tomcat-10.1-yellow?logo=apachetomcat)
+![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)
+![WebRTC](https://img.shields.io/badge/WebRTC-Mesh-333333?logo=webrtc)
+![CI](https://github.com/nikhilpatil-hub/connectly/actions/workflows/ci.yml/badge.svg)
 
-Built with:
-- **Jakarta Servlets 6.0** (`jakarta.servlet` — **Apache Tomcat 10.1.x**)
-- **JSP 3.1 + JSTL 3.0** (modern dark responsive UI)
-- **JDBC** (`PreparedStatement`, `try-with-resources`, SQL-injection safe)
-- **DAO Pattern** (`UserDAO`, `MeetingDAO`, `MessageDAO`)
-- **Servlet Filters** (`EncodingFilter`, `FlashAndUserFilter`, `AuthFilter`)
-- **Jakarta WebSocket 2.1** (`jakarta.websocket` — built directly into Tomcat 10.1!)
-- **WebRTC Mesh** (peer-to-peer multi-user video, audio & screen sharing)
-- **MySQL 8.x** database
-- **BCrypt** password hashing (`jbcrypt`)
-- **Gson** JSON serialization
+**Connectly** is a production-styled, framework-free (**zero Spring Boot**) video conferencing, live chat, and collaborative whiteboard platform built with **Java 17, Jakarta Servlet 6.0, JSP 3.1 + JSTL 3.0, JDBC + HikariCP, Jakarta WebSocket 2.1, WebRTC, and MySQL 8.0** on **Apache Tomcat 10.1**.
 
 ---
 
-## 🔑 Credentials Kahan Dalne Hain?
+## 🏗️ System Architecture
 
-Sirf **EK file** edit karni hai:
+```mermaid
+flowchart LR
+    Browser["Browser Client<br/>(WebRTC + Canvas + JS)"]
+    Tomcat["Apache Tomcat 10.1<br/>(Jakarta EE 10)"]
+    Filters["Security & Auth Filters<br/>(Headers, UTF-8, Session)"]
+    Servlets["Jakarta Servlets 6.0<br/>(Auth, Meet, Upload, CSV, ICS, Health)"]
+    WS["Jakarta WebSocket 2.1<br/>(/ws/meet/{code})"]
+    Pool["HikariCP Connection Pool<br/>(PreparedStatement DAOs)"]
+    DB[("MySQL 8.0")]
+    FS[("Local Upload Storage<br/>(UUID Filenames)")]
 
+    Browser -->|"HTTP/HTTPS"| Tomcat
+    Browser <-->|"WebSocket (SDP/ICE, Chat, Whiteboard, Waiting Room)"| WS
+    Browser <-->|"Peer-to-Peer WebRTC Media"| Browser
+    Tomcat --> Filters --> Servlets
+    Servlets --> Pool --> DB
+    WS --> Pool
+    Servlets -->|"Allowlisted Multipart Files"| FS
 ```
-src/main/resources/config.properties
-```
-
-Apna MySQL password dalein:
-
-```properties
-db.driver=com.mysql.cj.jdbc.Driver
-db.url=jdbc:mysql://localhost:3306/connectly?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8
-db.username=root
-db.password=YOUR_MYSQL_PASSWORD_HERE
-```
-
-> **Tip:** Environment variables (`DB_DRIVER`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`) bhi `config.properties` ko override kar sakte hain. Remote internet calls ke liye optional TURN settings (`webrtc.turn_url`, `webrtc.turn_username`, `webrtc.turn_credential`) isi file me add kar sakte hain.
 
 ---
 
-## 🚀 Setup & Run Kaise Karein (Step-by-Step)
+## ✨ Key Features
 
-### Prerequisites
-- **JDK 11 or higher** (JDK 11 / 17 / 21 supported — Tomcat 10.1 recommends JDK 11/17/21)
-- **Apache Maven 3.6+**
-- **MySQL 8.x** (running on `localhost:3306`)
-- **Apache Tomcat 10.1.x** *(IMPORTANT: Ye project `jakarta.servlet` + `jakarta.websocket` use karta hai — isliye **Tomcat 10.1** use karein, Tomcat 9 nahi!)*
+### 🎥 Multi-User Video Conferencing (WebRTC)
+- Modern `RTCPeerConnection` mesh (`addTrack` / `ontrack` / `replaceTrack`) with glare rollback & ICE candidate queuing
+- Dynamic **Gallery Grid** & **Spotlight / Pin** layout switcher
+- Pre-join **Lobby** with live camera/mic preview, toggle switches, and device selectors
+- **Active Speaker** green border glow (Web Audio API `AnalyserNode`)
+- **Screen Sharing** with seamless webcam restoration
+- Local **`.webm` Meeting Recording** (`MediaRecorder` API)
+- Graceful audio-only & listen-only fallback when camera/mic is unavailable
+- Raise Hand, floating Emoji Reactions (`👍 👏 ❤️ 😂 🎉 😮`), Call Timer, and keyboard shortcuts (`M`, `V`, `W`, `C`, `P`, `H`, `S`)
 
-### Step 1: MySQL Database Setup
-MySQL Workbench ya terminal se `database/schema.sql` import karein:
+### 🖌️ Real-Time Collaborative Whiteboard
+- HTML5 Canvas overlay synced across all participants via Jakarta WebSocket 2.1
+- Tools: **Pen, Line, Rectangle, Circle, Eraser**, color swatches + custom picker, brush size slider
+- Normalized coordinates `(0..1)` so strokes align across different screen resolutions
+- Shared **Undo**, **Clear Board**, **PNG Export**, and late-joiner snapshot sync
 
+### 🚪 Waiting Room & Host Controls
+- Enable/disable **Waiting Room** when creating/scheduling a meeting or live during a call
+- Isolated thread-safe `pendingPeers` queue — waiting guests receive **zero** WebRTC signals, chat history, or whiteboard data until admitted
+- Host **Waiting Room Queue** with **Admit**, **Deny**, and **Admit All** controls
+- Host toolbar: Mute Participant, Mute All, Kick Participant, Lock/Unlock Room, End Meeting for All
+
+### 💬 Persistent Chat, Private DMs & Secure File Sharing
+- In-call **Everyone (Group Chat)** + **Private Direct Messages (DM)**
+- Standalone **Team Chat Hub (`/chat`)** with multi-channel support & online presence list
+- **Secure Multipart File & Image Sharing** (`@MultipartConfig`, 10 MB limit, inline image previews, document download cards)
+- Typing indicators, quick emojis, unread badge (starts accurately at `0`), and saved **Transcripts** (`.txt` download)
+
+### 📊 Exports, Scheduling & Operations
+- **Attendance Report Export (`/attendance/{code}.csv`)** — SQL-joined log with join/leave times & durations
+- **Calendar Invites (`/calendar/{code}.ics`)** — RFC 5545 one-click invite download for Google/Outlook/Apple Calendar
+- **Health Endpoint (`/api/health`)** — live DB validity + HikariCP connection pool metrics
+- **JUnit 5 Test Suite (18 tests)** — unit + H2 MySQL-mode DAO integration tests
+- **GitHub Actions CI** — automated `mvn clean verify` & WAR artifact upload on every push/PR
+
+---
+
+## 🔒 Security & Engineering Highlights
+
+| Area | Implementation |
+|---|---|
+| **Connection Pooling** | HikariCP pool with prepared statement caching & graceful shutdown via `@WebListener` (`AppLifecycleListener`) |
+| **Authentication** | BCrypt password hashing (`jbcrypt`), `HttpSession` fixation protection (`changeSessionId()`), `HttpOnly` cookies |
+| **SQL Injection** | 100% parameterized `PreparedStatement` inside `try-with-resources` across all DAOs |
+| **XSS & Headers** | JSTL `<c:out>`, safe DOM `textContent` rendering, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` |
+| **File Uploads** | Strict extension allowlist (blocks `.jsp`, `.html`, `.svg`, `.exe`, `.sh`), 10 MB cap, UUID filenames, canonical path-traversal check |
+| **Exports & Redirects** | CSV formula-injection neutralization (`=`, `+`, `-`, `@` prefixed), open-redirect validation on post-login URLs |
+| **Concurrency** | Thread-safe `ConcurrentHashMap` room registries & per-session synchronized WebSocket sends |
+
+---
+
+## 🚀 Quick Start
+
+### Option 1: Docker Compose (Recommended — 1 Command)
 ```bash
-mysql -u root -p < database/schema.sql
+git clone https://github.com/nikhilpatil-hub/connectly.git
+cd connectly
+docker compose up --build
 ```
+Open **`http://localhost:8080/`** — MySQL 8.0 + `schema.sql` + Tomcat 10.1 start automatically with healthchecks and persistent volumes!
 
-Isse:
-- `connectly` database aur saare 4 tables (`users`, `meetings`, `meeting_history`, `messages`) ban jayenge.
-- Demo users, default channels (`lobby-chat`, `welcome-room`, `team-standup`, `project-demo`) aur sample chat messages insert ho jayenge.
+### Option 2: Manual Setup (Apache Tomcat 10.1 + MySQL 8)
+**Prerequisites:** JDK 17+, Maven 3.8+, MySQL 8.x, **Apache Tomcat 10.1.x** *(use Tomcat 10.1 — Jakarta EE 10 — not Tomcat 9)*
 
-> **Auto-Init:** Agar `connectly` database empty hai aur `db.auto_init=true` hai, to app pehli request par bhi tables aur demo accounts automatically create kar degi.
+1. Import database schema:
+   ```bash
+   mysql -u root -p < database/schema.sql
+   ```
+2. Update your MySQL password in `src/main/resources/config.properties` (or override via `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` environment variables).
+3. Run tests and build WAR:
+   ```bash
+   mvn clean verify
+   ```
+4. Copy `target/connectly.war` into `<TOMCAT_10_1>/webapps/ROOT.war` and start Tomcat 10.1.
+5. Open **`http://localhost:8080/`**
 
 **Demo Login Accounts:**
-- **Username:** `demo` | **Password:** `demo1234`
-- **Username:** `rahul` | **Password:** `demo1234`
-- **Username:** `priya` | **Password:** `demo1234`
-
-### Step 2: Build WAR (Maven)
-```bash
-mvn clean package
-```
-Output: `target/connectly.war`
-
-### Step 3: Deploy on Apache Tomcat 10.1
-1. `target/connectly.war` ko `<TOMCAT_10_1>/webapps/` me copy karein (ya direct root URL ke liye naam `ROOT.war` rakh dein).
-2. Tomcat 10.1 start karein:
-   - Windows: `<TOMCAT_10_1>\bin\startup.bat`
-   - Linux/Mac: `<TOMCAT_10_1>/bin/startup.sh`
-3. Browser me open karein:
-   - `http://localhost:8080/connectly/` (ya `http://localhost:8080/` agar `ROOT.war` rakha hai)
-
-### Option B: Eclipse / IntelliJ IDEA
-1. Import as **Existing Maven Project**
-2. Server add karein: **Apache Tomcat v10.1**
-3. Project deploy karke **Run on Server** karein!
+- `demo` / `demo1234` (Host of sample meetings & `project-demo` Waiting Room)
+- `rahul` / `demo1234`
+- `priya` / `demo1234`
 
 ---
 
-## 📁 Project Structure
+## 🔌 Key Endpoints
 
-| Layer | Path |
-|---|---|
-| Database Schema (MySQL 8.x) | `database/schema.sql` |
-| Configuration | `src/main/resources/config.properties` |
-| Models (POJOs) | `src/main/java/com/connectly/model/` |
-| JDBC DAOs | `src/main/java/com/connectly/dao/` |
-| Utilities (`DBConnection`, `PasswordUtil`, etc.) | `src/main/java/com/connectly/util/` |
-| Servlet Filters | `src/main/java/com/connectly/filter/` |
-| Jakarta WebSocket 2.1 Server | `src/main/java/com/connectly/websocket/` |
-| Jakarta Servlets 6.0 | `src/main/java/com/connectly/servlet/` |
-| JSP Views + JSTL 3.0 | `src/main/webapp/WEB-INF/views/` |
-| Deployment Descriptor (Web App 6.0) | `src/main/webapp/WEB-INF/web.xml` |
-| CSS & WebRTC/WebSocket JS | `src/main/webapp/css/`, `src/main/webapp/js/` |
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/` | Landing page with guest join bar |
+| `GET/POST` | `/login`, `/register`, `/logout` | BCrypt auth & session management |
+| `GET` | `/home` | Dashboard, stats & upcoming meetings |
+| `POST` | `/meetings/create`, `/meetings/schedule`, `/meetings/delete` | Instant & scheduled meetings (passcode + Waiting Room) |
+| `GET/POST` | `/lobby/{code}` | Pre-join camera/mic preview & device picker |
+| `GET` | `/meet/{code}` | Full WebRTC video studio, chat, whiteboard & host controls |
+| `WS` | `/ws/meet/{code}` | Jakarta WebSocket 2.1 signaling, chat, whiteboard & waiting room |
+| `GET` | `/chat?room={code}` | Standalone multi-channel Team Chat Hub |
+| `POST` | `/api/upload-attachment` | Secure multipart file/image upload (max 10 MB) |
+| `GET` | `/api/attachment/{storedName}` | Path-traversal-safe attachment download/preview |
+| `GET` | `/attendance/{code}.csv` | Formula-safe attendance CSV export |
+| `GET` | `/calendar/{code}.ics` | RFC 5545 calendar invite download |
+| `GET` | `/transcript/{code}?download=1` | Saved chat transcript viewer & `.txt` download |
+| `GET` | `/api/health` | Service health & HikariCP pool metrics JSON |
 
 ---
 
-## ✅ Complete Feature List
+## 📄 Sample Resume Bullet Points
 
-1. **Auth & Security**: Register, Login (username/email), Logout, BCrypt hashing, `HttpSession` fixation protection, Guest Join mode, Profile editing & Password change.
-2. **Pre-Join Lobby**: Live camera & mic preview, mute/cam toggle before joining, camera/mic device selector, optional meeting passcode prompt.
-3. **Multi-User Video Conferencing (WebRTC)**:
-   - Modern `addTrack` / `ontrack` / `replaceTrack`
-   - Dynamic responsive Gallery Grid & Spotlight / Pin view
-   - Active speaker green glow (Web Audio API)
-   - Avatar initials placeholder when camera is off
-   - Graceful audio-only & listen-only fallback if camera/mic is unavailable
-   - Screen sharing with seamless camera restore
-   - Local `.webm` meeting recording (`MediaRecorder` API)
-   - Live call timer & Copy Invite Link button
-   - Keyboard shortcuts (`M` mute, `V` video, `C` chat, `P` people, `H` hand, `S` share)
-4. **Live Chat System (In-Call + Standalone Hub)**:
-   - In-call **Everyone (Group Chat)** AND **Private Direct Messages (DM)**
-   - **Standalone Team Chat Hub (`/chat`)** with multiple channels & Create Channel modal
-   - Typing indicators, quick emojis, live unread badge (starts at **0**!), online users list
-   - **Full MySQL JDBC Persistence**: chat history auto-loads on join/rejoin
-   - **Saved Chat Transcripts (`/transcript/{code}`)** with one-click `.TXT` download
-5. **Host Controls & Engagement**:
-   - Raise Hand & live Floating Emoji Reactions (👍 👏 ❤️ 😂 🎉 😮)
-   - Host toolbar: Mute Participant, Mute All, Remove/Kick Participant, Lock/Unlock Room, End Meeting for All
-6. **Dashboard, Scheduling & History**:
-   - Create Instant Meetings (auto-generated `xxx-xxxx-xxx` code)
-   - Schedule Meetings with date/time, agenda & optional passcode
-   - Full Meeting History with search, duration tracking, role badge, chat message count, rejoin & delete
+- **Connectly — Video Conferencing & Collaboration Platform** *(Java 17, Jakarta Servlet 6.0, JSP 3.1, JDBC, HikariCP, WebSocket 2.1, WebRTC, MySQL 8, Tomcat 10.1, Docker)*
+  - Architected a framework-free (no Spring Boot) video conferencing platform featuring multi-user WebRTC mesh calls, screen sharing, active speaker detection, and local WebM recording.
+  - Built real-time group/DM chat, a collaborative normalized-coordinate HTML5 whiteboard, and an isolated host-approved **Waiting Room** queue over **Jakarta WebSocket 2.1** using thread-safe room registries.
+  - Implemented **HikariCP** connection pooling, BCrypt auth, prepared-statement DAOs, **secure multipart file uploads** (MIME/extension allowlist, UUID storage, path-traversal defense), formula-safe CSV attendance exports, and RFC 5545 `.ics` invites.
+  - Added **18 JUnit 5 unit & H2 integration tests**, containerized **Tomcat 10.1 + MySQL 8** via Docker Compose, and automated builds/tests with **GitHub Actions CI**.

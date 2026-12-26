@@ -635,3 +635,150 @@
     .ctrl-btn span { display: none; }
     .meet-controls { gap: 6px; padding: 0 8px; overflow-x: auto; }
 }
+
+/* Waiting Room Full-Screen Overlay (for guests awaiting host approval) */
+.waiting-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 500;
+    background: radial-gradient(circle at 50% 30%, rgba(249,115,22,0.16), transparent 50%), #070b14;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 24px;
+}
+.waiting-overlay.open { display: flex; }
+.waiting-spinner {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    border: 4px solid rgba(255,255,255,0.12);
+    border-top-color: var(--accent);
+    animation: spin 1s linear infinite;
+    margin-bottom: 20px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Host Waiting Room Queue inside People tab */
+.waiting-queue-box {
+    margin: 10px 12px 0;
+    padding: 10px;
+    border-radius: 12px;
+    background: rgba(249, 115, 22, 0.12);
+    border: 1px solid rgba(249, 115, 22, 0.35);
+    display: none;
+}
+.waiting-queue-box.has-items { display: block; }
+.waiting-queue-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #fdba74;
+    margin-bottom: 8px;
+}
+.waiting-queue-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.7);
+    margin-top: 5px;
+    font-size: 0.82rem;
+}
+
+/* Collaborative Whiteboard Overlay */
+.whiteboard-overlay {
+    position: absolute;
+    inset: 14px;
+    z-index: 60;
+    background: #ffffff;
+    border-radius: 16px;
+    border: 2px solid rgba(249, 115, 22, 0.45);
+    box-shadow: var(--shadow);
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+}
+.whiteboard-overlay.open { display: flex; }
+.wb-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 14px;
+    background: #0f172a;
+    border-bottom: 1px solid var(--border);
+    color: #f8fafc;
+}
+.wb-tool-btn {
+    border: 1px solid rgba(255,255,255,0.12);
+    background: #1e293b;
+    color: #e2e8f0;
+    padding: 6px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.wb-tool-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+.wb-color-dot {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.25);
+    cursor: pointer;
+    padding: 0;
+}
+.wb-color-dot.active { border-color: #fff; transform: scale(1.18); }
+.wb-canvas-wrap {
+    flex: 1;
+    position: relative;
+    background: #ffffff;
+    background-image: radial-gradient(#e2e8f0 1px, transparent 1px);
+    background-size: 22px 22px;
+    cursor: crosshair;
+    overflow: hidden;
+}
+.wb-canvas-wrap canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+}
+
+/* Chat Attachment Card */
+.chat-att-img {
+    max-width: 220px;
+    max-height: 160px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.18);
+    margin-top: 6px;
+    display: block;
+}
+.chat-att-file {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(255,255,255,0.18);
+    color: #e2e8f0;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+.chat-att-file:hover { background: rgba(15, 23, 42, 0.85); }

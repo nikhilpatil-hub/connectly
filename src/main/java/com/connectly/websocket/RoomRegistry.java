@@ -1,5 +1,6 @@
 package com.connectly.websocket;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import jakarta.websocket.Session;
@@ -11,10 +12,13 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Thread-safe in-memory registry of active WebSocket meeting rooms and participants.
- * Supports synchronized sends per session to avoid Tomcat's concurrent write exceptions.
+ * Thread-safe in-memory registry of active WebSocket meeting rooms,
+ * isolated waiting-room queues, and collaborative whiteboard stroke histories.
+ * Uses per-session synchronization to avoid Tomcat concurrent write exceptions.
  */
 public final class RoomRegistry {
+
+    public static final int MAX_WHITEBOARD_STROKES = 2000;
 
     public static class Peer {
         private final String peerId;
@@ -24,6 +28,7 @@ public final class RoomRegistry {
         private Integer userId;
         private String avatarColor;
         private boolean host;
+        private boolean waiting;
         private boolean audioEnabled = true;
         private boolean videoEnabled = true;
         private boolean screenSharing = false;
@@ -53,6 +58,8 @@ public final class RoomRegistry {
         public void setAvatarColor(String avatarColor) { this.avatarColor = avatarColor; }
         public boolean isHost() { return host; }
         public void setHost(boolean host) { this.host = host; }
+        public boolean isWaiting() { return waiting; }
+        public void setWaiting(boolean waiting) { this.waiting = waiting; }
         public boolean isAudioEnabled() { return audioEnabled; }
         public void setAudioEnabled(boolean audioEnabled) { this.audioEnabled = audioEnabled; }
         public boolean isVideoEnabled() { return videoEnabled; }
@@ -96,7 +103,10 @@ public final class RoomRegistry {
     public static class RoomState {
         private final String roomCode;
         private final Map<String, Peer> peers = new ConcurrentHashMap<>();
+        private final Map<String, Peer> pendingPeers = new ConcurrentHashMap<>();
+        private final List<JsonObject> whiteboardStrokes = new ArrayList<>();
         private volatile boolean locked = false;
+        private volatile boolean waitingRoom = false;
 
         public RoomState(String roomCode) {
             this.roomCode = roomCode;
@@ -104,8 +114,36 @@ public final class RoomRegistry {
 
         public String getRoomCode() { return roomCode; }
         public Map<String, Peer> getPeers() { return peers; }
+        public Map<String, Peer> getPendingPeers() { return pendingPeers; }
         public boolean isLocked() { return locked; }
         public void setLocked(boolean locked) { this.locked = locked; }
+        public boolean isWaitingRoom() { return waitingRoom; }
+        public void setWaitingRoom(boolean waitingRoom) { this.waitingRoom = waitingRoom; }
+
+        public synchronized void addStroke(JsonObject stroke) {
+            if (whiteboardStrokes.size() >= MAX_WHITEBOARD_STROKES) {
+                whiteboardStrokes.remove(0);
+            }
+            whiteboardStrokes.add(stroke);
+        }
+
+        public synchronized boolean undoLastStroke() {
+            if (whiteboardStrokes.isEmpty()) return false;
+            whiteboardStrokes.remove(whiteboardStrokes.size() - 1);
+            return true;
+        }
+
+        public synchronized void clearWhiteboard() {
+            whiteboardStrokes.clear();
+        }
+
+        public synchronized JsonArray getWhiteboardSnapshot() {
+            JsonArray arr = new JsonArray();
+            for (JsonObject s : whiteboardStrokes) {
+                arr.add(s);
+            }
+            return arr;
+        }
     }
 
     private static final Map<String, RoomState> ROOMS = new ConcurrentHashMap<>();
@@ -126,10 +164,45 @@ public final class RoomRegistry {
         return r == null ? 0 : r.getPeers().size();
     }
 
+    public static int getPendingCount(String roomCode) {
+        RoomState r = getRoom(roomCode);
+        return r == null ? 0 : r.getPendingPeers().size();
+    }
+
     public static void addPeer(Peer peer) {
+        peer.setWaiting(false);
         RoomState room = getOrCreateRoom(peer.getRoomCode());
+        room.getPendingPeers().remove(peer.getPeerId());
         room.getPeers().put(peer.getPeerId(), peer);
         PEERS_BY_SESSION.put(peer.getSession().getId(), peer);
+    }
+
+    public static void addPendingPeer(Peer peer) {
+        peer.setWaiting(true);
+        RoomState room = getOrCreateRoom(peer.getRoomCode());
+        room.getPendingPeers().put(peer.getPeerId(), peer);
+        PEERS_BY_SESSION.put(peer.getSession().getId(), peer);
+    }
+
+    /** Atomically admits a waiting peer into the active meeting room. */
+    public static Peer admitPendingPeer(String roomCode, String peerId) {
+        RoomState room = getRoom(roomCode);
+        if (room == null) return null;
+        Peer peer = room.getPendingPeers().remove(peerId);
+        if (peer == null) return null;
+        peer.setWaiting(false);
+        room.getPeers().put(peer.getPeerId(), peer);
+        return peer;
+    }
+
+    public static Peer rejectPendingPeer(String roomCode, String peerId) {
+        RoomState room = getRoom(roomCode);
+        if (room == null) return null;
+        Peer peer = room.getPendingPeers().remove(peerId);
+        if (peer != null) {
+            PEERS_BY_SESSION.remove(peer.getSession().getId());
+        }
+        return peer;
     }
 
     public static Peer getPeerBySessionId(String sessionId) {
@@ -147,7 +220,8 @@ public final class RoomRegistry {
         RoomState room = ROOMS.get(peer.getRoomCode().toLowerCase());
         if (room != null) {
             room.getPeers().remove(peer.getPeerId());
-            if (room.getPeers().isEmpty()) {
+            room.getPendingPeers().remove(peer.getPeerId());
+            if (room.getPeers().isEmpty() && room.getPendingPeers().isEmpty()) {
                 ROOMS.remove(peer.getRoomCode().toLowerCase());
             }
         }
@@ -160,6 +234,12 @@ public final class RoomRegistry {
         return new ArrayList<>(room.getPeers().values());
     }
 
+    public static List<Peer> getPendingSnapshot(String roomCode) {
+        RoomState room = getRoom(roomCode);
+        if (room == null) return List.of();
+        return new ArrayList<>(room.getPendingPeers().values());
+    }
+
     public static void broadcast(String roomCode, String jsonText, String excludePeerId) {
         RoomState room = getRoom(roomCode);
         if (room == null) return;
@@ -167,6 +247,14 @@ public final class RoomRegistry {
         for (Peer p : snapshot) {
             if (excludePeerId != null && excludePeerId.equals(p.getPeerId())) continue;
             p.send(jsonText);
+        }
+    }
+
+    public static void broadcastToHosts(String roomCode, String jsonText) {
+        RoomState room = getRoom(roomCode);
+        if (room == null) return;
+        for (Peer p : new ArrayList<>(room.getPeers().values())) {
+            if (p.isHost()) p.send(jsonText);
         }
     }
 }

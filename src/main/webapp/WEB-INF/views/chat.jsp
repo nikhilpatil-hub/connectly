@@ -72,6 +72,11 @@
                 <button type="button" class="emoji-btn" data-hub-emoji="✅">✅</button>
             </div>
             <form class="chat-input-row" id="hubChatForm">
+                <input type="file" id="hubFileInput" style="display:none;"
+                       accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip">
+                <button type="button" class="btn btn-secondary" id="hubAttachBtn" title="Attach file or image (max 10 MB)">
+                    <i class="fa-solid fa-paperclip"></i>
+                </button>
                 <input type="text" id="hubChatInput" placeholder="Message #${selectedRoomCode}..." autocomplete="off" maxlength="2000">
                 <button type="submit" class="btn btn-primary"><i class="fa-solid fa-paper-plane"></i> Send</button>
             </form>

@@ -1,41 +1,67 @@
 package com.connectly.util;
 
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
 /**
- * Classic JDBC Connection helper.
- * Loads MySQL driver from config.properties and optionally initializes tables/demo users on first run.
+ * Enterprise JDBC connection pool powered by HikariCP.
+ * Supports environment-variable overrides (DB_DRIVER, DB_URL, DB_USERNAME, DB_PASSWORD),
+ * automatic schema bootstrap, safe column migration, and graceful Tomcat shutdown.
  */
 public final class DBConnection {
-    private static final String DRIVER = ConfigUtil.get("db.driver", "com.mysql.cj.jdbc.Driver");
-    private static final String URL = ConfigUtil.get("db.url",
-            "jdbc:mysql://localhost:3306/connectly?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8");
-    private static final String USERNAME = ConfigUtil.get("db.username", "root");
-    private static final String PASSWORD = ConfigUtil.get("db.password", "");
-
-    private static volatile boolean driverLoaded = false;
+    private static volatile HikariDataSource dataSource;
     private static volatile boolean initialized = false;
 
     private DBConnection() {}
 
-    private static synchronized void ensureDriver() throws SQLException {
-        if (driverLoaded) return;
-        try {
-            Class.forName(DRIVER);
-            driverLoaded = true;
-        } catch (ClassNotFoundException e) {
-            throw new SQLException("JDBC Driver not found: " + DRIVER + ". Check pom.xml & classpath.", e);
+    private static synchronized HikariDataSource getDataSource() throws SQLException {
+        if (dataSource != null && !dataSource.isClosed()) {
+            return dataSource;
         }
+        String driver = ConfigUtil.get("db.driver", "com.mysql.cj.jdbc.Driver");
+        String url = ConfigUtil.get("db.url",
+                "jdbc:mysql://localhost:3306/connectly?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8");
+        String username = ConfigUtil.get("db.username", "root");
+        String password = ConfigUtil.get("db.password", "");
+        int maxPool = parseInt(ConfigUtil.get("db.pool.max_size", "12"), 12);
+        int minIdle = parseInt(ConfigUtil.get("db.pool.min_idle", "2"), 2);
+        long timeoutMs = parseLong(ConfigUtil.get("db.pool.connection_timeout_ms", "10000"), 10000L);
+
+        HikariConfig config = new HikariConfig();
+        config.setPoolName("ConnectlyHikariPool");
+        config.setDriverClassName(driver);
+        config.setJdbcUrl(url);
+        config.setUsername(username);
+        config.setPassword(password);
+        config.setMaximumPoolSize(Math.max(1, maxPool));
+        config.setMinimumIdle(Math.min(Math.max(0, minIdle), Math.max(1, maxPool)));
+        config.setConnectionTimeout(timeoutMs);
+        config.setIdleTimeout(300_000L);
+        config.setMaxLifetime(1_800_000L);
+        config.setAutoCommit(true);
+
+        if (driver.toLowerCase().contains("mysql")) {
+            config.addDataSourceProperty("cachePrepStmts", "true");
+            config.addDataSourceProperty("prepStmtCacheSize", "250");
+            config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
+        }
+
+        try {
+            dataSource = new HikariDataSource(config);
+        } catch (RuntimeException e) {
+            throw new SQLException("Failed to initialize HikariCP pool: " + e.getMessage(), e);
+        }
+        return dataSource;
     }
 
     public static Connection getConnection() throws SQLException {
-        ensureDriver();
-        Connection conn = DriverManager.getConnection(URL, USERNAME, PASSWORD);
+        Connection conn = getDataSource().getConnection();
         if (!initialized && ConfigUtil.getBoolean("db.auto_init", true)) {
             synchronized (DBConnection.class) {
                 if (!initialized) {
@@ -47,18 +73,35 @@ public final class DBConnection {
         return conn;
     }
 
+    /** Called by AppLifecycleListener on Tomcat undeploy/shutdown to release all pooled connections. */
+    public static synchronized void shutdown() {
+        if (dataSource != null && !dataSource.isClosed()) {
+            dataSource.close();
+        }
+        dataSource = null;
+        initialized = false;
+    }
+
+    public static String getPoolStats() {
+        if (dataSource == null || dataSource.isClosed()) {
+            return "closed";
+        }
+        var mx = dataSource.getHikariPoolMXBean();
+        if (mx == null) return "initializing";
+        return String.format("active=%d, idle=%d, total=%d, awaiting=%d",
+                mx.getActiveConnections(), mx.getIdleConnections(),
+                mx.getTotalConnections(), mx.getThreadsAwaitingConnection());
+    }
+
     public static boolean isH2() {
-        return DRIVER.toLowerCase().contains("h2") || URL.toLowerCase().startsWith("jdbc:h2:");
+        String driver = ConfigUtil.get("db.driver", "");
+        String url = ConfigUtil.get("db.url", "");
+        return driver.toLowerCase().contains("h2") || url.toLowerCase().startsWith("jdbc:h2:");
     }
 
     private static void initializeSchemaIfNeeded(Connection conn) {
-        String idCol = isH2()
-                ? "INT AUTO_INCREMENT PRIMARY KEY"
-                : "INT AUTO_INCREMENT PRIMARY KEY";
-        String textType = "TEXT";
-
         String usersTable = "CREATE TABLE IF NOT EXISTS users ("
-                + "id " + idCol + ", "
+                + "id INT AUTO_INCREMENT PRIMARY KEY, "
                 + "name VARCHAR(100) NOT NULL, "
                 + "username VARCHAR(60) NOT NULL UNIQUE, "
                 + "email VARCHAR(150) NOT NULL UNIQUE, "
@@ -68,13 +111,14 @@ public final class DBConnection {
                 + "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 
         String meetingsTable = "CREATE TABLE IF NOT EXISTS meetings ("
-                + "id " + idCol + ", "
+                + "id INT AUTO_INCREMENT PRIMARY KEY, "
                 + "meeting_code VARCHAR(40) NOT NULL UNIQUE, "
                 + "title VARCHAR(150) NOT NULL DEFAULT 'Video Meeting', "
                 + "description VARCHAR(500) DEFAULT '', "
                 + "host_user_id INT NULL, "
                 + "passcode VARCHAR(40) DEFAULT NULL, "
                 + "is_locked TINYINT(1) NOT NULL DEFAULT 0, "
+                + "waiting_room TINYINT(1) NOT NULL DEFAULT 0, "
                 + "is_active TINYINT(1) NOT NULL DEFAULT 1, "
                 + "scheduled_at TIMESTAMP NULL, "
                 + "ended_at TIMESTAMP NULL, "
@@ -82,7 +126,7 @@ public final class DBConnection {
                 + "FOREIGN KEY (host_user_id) REFERENCES users(id) ON DELETE SET NULL)";
 
         String historyTable = "CREATE TABLE IF NOT EXISTS meeting_history ("
-                + "id " + idCol + ", "
+                + "id INT AUTO_INCREMENT PRIMARY KEY, "
                 + "user_id INT NOT NULL, "
                 + "meeting_id INT NULL, "
                 + "meeting_code VARCHAR(40) NOT NULL, "
@@ -95,13 +139,17 @@ public final class DBConnection {
                 + "FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE SET NULL)";
 
         String messagesTable = "CREATE TABLE IF NOT EXISTS messages ("
-                + "id " + idCol + ", "
+                + "id INT AUTO_INCREMENT PRIMARY KEY, "
                 + "meeting_code VARCHAR(40) NOT NULL, "
                 + "sender_user_id INT NULL, "
                 + "sender_name VARCHAR(100) NOT NULL, "
                 + "recipient_name VARCHAR(100) NULL, "
                 + "message_type VARCHAR(20) NOT NULL DEFAULT 'CHAT', "
-                + "content " + textType + " NOT NULL, "
+                + "content TEXT NOT NULL, "
+                + "attachment_name VARCHAR(255) NULL, "
+                + "attachment_stored_name VARCHAR(255) NULL, "
+                + "attachment_mime VARCHAR(120) NULL, "
+                + "attachment_size BIGINT NULL, "
                 + "created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, "
                 + "FOREIGN KEY (sender_user_id) REFERENCES users(id) ON DELETE SET NULL)";
 
@@ -115,6 +163,13 @@ public final class DBConnection {
             return;
         }
 
+        // Safe additive column migrations for v1.0 databases upgraded to v1.1
+        tryAddColumn(conn, "meetings", "waiting_room", "TINYINT(1) NOT NULL DEFAULT 0");
+        tryAddColumn(conn, "messages", "attachment_name", "VARCHAR(255) NULL");
+        tryAddColumn(conn, "messages", "attachment_stored_name", "VARCHAR(255) NULL");
+        tryAddColumn(conn, "messages", "attachment_mime", "VARCHAR(120) NULL");
+        tryAddColumn(conn, "messages", "attachment_size", "BIGINT NULL");
+
         // Seed demo users only if users table is empty
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM users")) {
@@ -122,17 +177,17 @@ public final class DBConnection {
                 String hash = PasswordUtil.hash("demo1234");
                 try (PreparedStatement ps = conn.prepareStatement(
                         "INSERT INTO users (name, username, email, password_hash, avatar_color, bio) VALUES (?, ?, ?, ?, ?, ?)")) {
-                    insertSeedUser(ps, "Demo Host", "demo", "demo@connectly.app", hash, "#f97316", "Full Stack Java Developer & Host");
+                    insertSeedUser(ps, "Demo Host", "demo", "demo@connectly.app", hash, "#f97316", "Senior Java Engineer & Host");
                     insertSeedUser(ps, "Rahul Sharma", "rahul", "rahul@connectly.app", hash, "#3b82f6", "Backend Engineer");
                     insertSeedUser(ps, "Priya Verma", "priya", "priya@connectly.app", hash, "#10b981", "Product Designer");
                 }
                 Integer demoId = findUserId(conn, "demo");
                 Integer priyaId = findUserId(conn, "priya");
                 if (demoId != null) {
-                    insertSeedMeeting(conn, "lobby-chat", "General Team Lounge", "Open text chat room for everyone to collaborate anytime.", demoId, null);
-                    insertSeedMeeting(conn, "welcome-room", "Welcome Demo Meeting", "Try camera, mic, screen sharing, and real-time chat right here!", demoId, null);
-                    insertSeedMeeting(conn, "team-standup", "Daily Engineering Standup", "Quick morning sync for Java backend & WebRTC updates.", demoId, new java.sql.Timestamp(System.currentTimeMillis() + 2L * 3600_000L));
-                    insertSeedMeeting(conn, "project-demo", "Final Year Project Review", "Live demo of JDBC + Servlet + JSP video conferencing.", demoId, new java.sql.Timestamp(System.currentTimeMillis() + 24L * 3600_000L));
+                    insertSeedMeeting(conn, "lobby-chat", "General Team Lounge", "Open text & file chat room for everyone to collaborate anytime.", demoId, false, null);
+                    insertSeedMeeting(conn, "welcome-room", "Welcome Demo Meeting", "Try camera, mic, screen share, whiteboard, and file sharing right here!", demoId, false, null);
+                    insertSeedMeeting(conn, "team-standup", "Daily Engineering Standup", "Quick morning sync for Java backend, WebRTC & release updates.", demoId, false, new java.sql.Timestamp(System.currentTimeMillis() + 2L * 3600_000L));
+                    insertSeedMeeting(conn, "project-demo", "Architecture Review Call", "Live demo of JDBC, HikariCP, Servlets, WebSockets & Whiteboard.", demoId, true, new java.sql.Timestamp(System.currentTimeMillis() + 24L * 3600_000L));
 
                     try (PreparedStatement ps = conn.prepareStatement(
                             "INSERT INTO meeting_history (user_id, meeting_code, meeting_title, role, duration_seconds) VALUES (?, ?, ?, ?, ?)")) {
@@ -149,14 +204,14 @@ public final class DBConnection {
                         ps.setString(1, "lobby-chat");
                         ps.setInt(2, demoId);
                         ps.setString(3, "Demo Host");
-                        ps.setString(4, "Welcome to Connectly (Classic Java Edition)! Pure JDBC, Servlets, JSP, WebSocket & WebRTC — no Spring Boot!");
+                        ps.setString(4, "Welcome to Connectly! Built with pure Jakarta EE 10 (Servlets 6.0, JSP 3.1, JDBC + HikariCP, WebSocket 2.1, WebRTC) on Apache Tomcat 10.1 — no Spring Boot!");
                         ps.executeUpdate();
 
                         if (priyaId != null) {
                             ps.setString(1, "welcome-room");
                             ps.setInt(2, priyaId);
                             ps.setString(3, "Priya Verma");
-                            ps.setString(4, "Hey team! Audio and video quality looks super crisp today.");
+                            ps.setString(4, "Hey team! Audio, video, and live whiteboard look super crisp today.");
                             ps.executeUpdate();
                         }
                     }
@@ -164,6 +219,14 @@ public final class DBConnection {
             }
         } catch (SQLException e) {
             System.err.println("[DBConnection] Demo seed warning: " + e.getMessage());
+        }
+    }
+
+    private static void tryAddColumn(Connection conn, String table, String column, String definition) {
+        try (Statement st = conn.createStatement()) {
+            st.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        } catch (SQLException ignored) {
+            // Column already exists
         }
     }
 
@@ -188,19 +251,28 @@ public final class DBConnection {
     }
 
     private static void insertSeedMeeting(Connection conn, String code, String title, String desc,
-                                          int hostId, java.sql.Timestamp scheduledAt) throws SQLException {
+                                          int hostId, boolean waitingRoom, java.sql.Timestamp scheduledAt) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "INSERT INTO meetings (meeting_code, title, description, host_user_id, is_active, scheduled_at) VALUES (?, ?, ?, ?, 1, ?)")) {
+                "INSERT INTO meetings (meeting_code, title, description, host_user_id, waiting_room, is_active, scheduled_at) VALUES (?, ?, ?, ?, ?, 1, ?)")) {
             ps.setString(1, code);
             ps.setString(2, title);
             ps.setString(3, desc);
             ps.setInt(4, hostId);
+            ps.setInt(5, waitingRoom ? 1 : 0);
             if (scheduledAt != null) {
-                ps.setTimestamp(5, scheduledAt);
+                ps.setTimestamp(6, scheduledAt);
             } else {
-                ps.setNull(5, java.sql.Types.TIMESTAMP);
+                ps.setNull(6, java.sql.Types.TIMESTAMP);
             }
             ps.executeUpdate();
         }
+    }
+
+    private static int parseInt(String val, int fallback) {
+        try { return Integer.parseInt(val.trim()); } catch (Exception e) { return fallback; }
+    }
+
+    private static long parseLong(String val, long fallback) {
+        try { return Long.parseLong(val.trim()); } catch (Exception e) { return fallback; }
     }
 }

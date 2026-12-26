@@ -115,6 +115,37 @@
 
         body.appendChild(meta);
         body.appendChild(text);
+
+        if (msg.attachmentStoredName) {
+            const attWrap = document.createElement('div');
+            attWrap.style.marginTop = '8px';
+            const url = `${ctx}/api/attachment/${encodeURIComponent(msg.attachmentStoredName)}`;
+            if (msg.isImage) {
+                const a = document.createElement('a');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                const img = document.createElement('img');
+                img.src = url;
+                img.alt = msg.attachmentName || 'Image';
+                img.style.cssText = 'max-width:260px; max-height:190px; border-radius:10px; border:1px solid var(--border); display:block;';
+                a.appendChild(img);
+                attWrap.appendChild(a);
+            } else {
+                const a = document.createElement('a');
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                a.className = 'btn btn-secondary btn-sm';
+                a.innerHTML = '<i class="fa-solid fa-paperclip"></i> ';
+                const label = document.createElement('span');
+                label.textContent = `${msg.attachmentName || 'File'} (${msg.attachmentSize || ''})`;
+                a.appendChild(label);
+                attWrap.appendChild(a);
+            }
+            body.appendChild(attWrap);
+        }
+
         row.appendChild(av);
         row.appendChild(body);
         messagesEl.appendChild(row);
@@ -190,6 +221,44 @@
             input.focus();
         });
     });
+
+    const attachBtn = document.getElementById('hubAttachBtn');
+    const fileInput = document.getElementById('hubFileInput');
+    if (attachBtn && fileInput) {
+        attachBtn.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+            const fd = new FormData();
+            fd.append('roomCode', roomCode);
+            fd.append('senderName', displayName);
+            fd.append('caption', input.value.trim() || `Shared a file: ${file.name}`);
+            fd.append('file', file);
+            attachBtn.disabled = true;
+            try {
+                const res = await fetch(`${ctx}/api/upload-attachment`, { method: 'POST', body: fd });
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    showToast(data.error || 'Upload failed.', 'error');
+                } else {
+                    input.value = '';
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({
+                            type: 'file-message',
+                            storedName: data.attachmentStoredName,
+                            recipientPeerId: 'everyone'
+                        }));
+                    }
+                    showToast(`Uploaded ${data.attachmentName}`, 'success');
+                }
+            } catch (err) {
+                showToast('Upload error: ' + err.message, 'error');
+            } finally {
+                attachBtn.disabled = false;
+                fileInput.value = '';
+            }
+        });
+    }
 
     connect();
 })();

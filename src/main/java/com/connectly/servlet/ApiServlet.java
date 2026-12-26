@@ -4,6 +4,7 @@ import com.connectly.dao.MeetingDAO;
 import com.connectly.dao.MessageDAO;
 import com.connectly.model.ChatMessage;
 import com.connectly.model.Meeting;
+import com.connectly.util.DBConnection;
 import com.connectly.util.MeetingCodeUtil;
 import com.connectly.websocket.RoomRegistry;
 import com.google.gson.Gson;
@@ -15,10 +16,11 @@ import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 
-@WebServlet(urlPatterns = {"/api/room-info", "/api/room-messages", "/api/generate-code"})
+@WebServlet(urlPatterns = {"/api/room-info", "/api/room-messages", "/api/generate-code", "/api/health"})
 public class ApiServlet extends HttpServlet {
     private static final Gson GSON = new Gson();
     private final MeetingDAO meetingDAO = new MeetingDAO();
@@ -29,6 +31,23 @@ public class ApiServlet extends HttpServlet {
         resp.setContentType("application/json; charset=UTF-8");
         String path = req.getServletPath();
         JsonObject out = new JsonObject();
+
+        if ("/api/health".equals(path)) {
+            boolean dbOk = false;
+            String dbMsg = "ok";
+            try (Connection c = DBConnection.getConnection()) {
+                dbOk = c != null && c.isValid(2);
+            } catch (SQLException e) {
+                dbMsg = e.getMessage();
+            }
+            out.addProperty("status", dbOk ? "UP" : "DEGRADED");
+            out.addProperty("service", "Connectly");
+            out.addProperty("database", dbMsg);
+            out.addProperty("pool", DBConnection.getPoolStats());
+            if (!dbOk) resp.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+            resp.getWriter().write(GSON.toJson(out));
+            return;
+        }
 
         if ("/api/generate-code".equals(path)) {
             out.addProperty("code", MeetingCodeUtil.generate());
@@ -51,8 +70,10 @@ public class ApiServlet extends HttpServlet {
                 out.addProperty("exists", m != null);
                 out.addProperty("title", m != null ? m.getTitle() : "Meeting " + code);
                 out.addProperty("locked", m != null && m.isLocked());
+                out.addProperty("waitingRoom", m != null && m.isWaitingRoom());
                 out.addProperty("passcodeProtected", m != null && m.isPasscodeProtected());
                 out.addProperty("activeParticipants", RoomRegistry.getActiveCount(code));
+                out.addProperty("waitingParticipants", RoomRegistry.getPendingCount(code));
                 resp.getWriter().write(GSON.toJson(out));
                 return;
             }
@@ -64,8 +85,15 @@ public class ApiServlet extends HttpServlet {
                     JsonObject j = new JsonObject();
                     j.addProperty("id", cm.getId());
                     j.addProperty("senderName", cm.getSenderName());
+                    j.addProperty("messageType", cm.getMessageType());
                     j.addProperty("content", cm.getContent());
                     j.addProperty("time", cm.getFormattedTime());
+                    if (cm.hasAttachment()) {
+                        j.addProperty("attachmentName", cm.getAttachmentName());
+                        j.addProperty("attachmentStoredName", cm.getAttachmentStoredName());
+                        j.addProperty("attachmentSize", cm.getFormattedAttachmentSize());
+                        j.addProperty("isImage", cm.isImageAttachment());
+                    }
                     arr.add(j);
                 }
                 out.add("messages", arr);

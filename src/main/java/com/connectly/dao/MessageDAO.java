@@ -15,8 +15,9 @@ import java.util.List;
 public class MessageDAO {
 
     public ChatMessage save(ChatMessage msg) throws SQLException {
-        String sql = "INSERT INTO messages (meeting_code, sender_user_id, sender_name, recipient_name, message_type, content) "
-                + "VALUES (?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO messages (meeting_code, sender_user_id, sender_name, recipient_name, message_type, content, "
+                + "attachment_name, attachment_stored_name, attachment_mime, attachment_size) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (Connection conn = DBConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, msg.getMeetingCode().toLowerCase());
@@ -33,6 +34,14 @@ public class MessageDAO {
             }
             ps.setString(5, msg.getMessageType());
             ps.setString(6, msg.getContent());
+            setNullableString(ps, 7, msg.getAttachmentName());
+            setNullableString(ps, 8, msg.getAttachmentStoredName());
+            setNullableString(ps, 9, msg.getAttachmentMime());
+            if (msg.getAttachmentSize() != null) {
+                ps.setLong(10, msg.getAttachmentSize());
+            } else {
+                ps.setNull(10, Types.BIGINT);
+            }
             ps.executeUpdate();
             try (ResultSet keys = ps.getGeneratedKeys()) {
                 if (keys.next()) {
@@ -43,9 +52,9 @@ public class MessageDAO {
         }
     }
 
-    /** Loads public/group messages for a meeting room (and optionally private messages visible to viewerName). */
     public List<ChatMessage> getByRoom(String meetingCode, String viewerName, int limit) throws SQLException {
-        String sql = "SELECT id, meeting_code, sender_user_id, sender_name, recipient_name, message_type, content, created_at "
+        String sql = "SELECT id, meeting_code, sender_user_id, sender_name, recipient_name, message_type, content, "
+                + "attachment_name, attachment_stored_name, attachment_mime, attachment_size, created_at "
                 + "FROM messages WHERE LOWER(meeting_code) = LOWER(?) "
                 + "AND (recipient_name IS NULL OR recipient_name = '' OR LOWER(sender_name) = LOWER(?) OR LOWER(recipient_name) = LOWER(?)) "
                 + "ORDER BY created_at ASC, id ASC LIMIT ?";
@@ -67,7 +76,8 @@ public class MessageDAO {
     }
 
     public List<ChatMessage> getPublicTranscript(String meetingCode) throws SQLException {
-        String sql = "SELECT id, meeting_code, sender_user_id, sender_name, recipient_name, message_type, content, created_at "
+        String sql = "SELECT id, meeting_code, sender_user_id, sender_name, recipient_name, message_type, content, "
+                + "attachment_name, attachment_stored_name, attachment_mime, attachment_size, created_at "
                 + "FROM messages WHERE LOWER(meeting_code) = LOWER(?) "
                 + "AND (recipient_name IS NULL OR recipient_name = '') "
                 + "ORDER BY created_at ASC, id ASC";
@@ -84,8 +94,21 @@ public class MessageDAO {
         return list;
     }
 
+    public ChatMessage findByStoredAttachment(String storedName) throws SQLException {
+        String sql = "SELECT id, meeting_code, sender_user_id, sender_name, recipient_name, message_type, content, "
+                + "attachment_name, attachment_stored_name, attachment_mime, attachment_size, created_at "
+                + "FROM messages WHERE attachment_stored_name = ? LIMIT 1";
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, storedName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? mapRow(rs) : null;
+            }
+        }
+    }
+
     public int countByUser(int userId) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM messages WHERE sender_user_id = ? AND message_type = 'CHAT'";
+        String sql = "SELECT COUNT(*) FROM messages WHERE sender_user_id = ? AND message_type IN ('CHAT', 'FILE')";
         try (Connection conn = DBConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, userId);
@@ -96,13 +119,21 @@ public class MessageDAO {
     }
 
     public int countByRoom(String meetingCode) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM messages WHERE LOWER(meeting_code) = LOWER(?) AND message_type = 'CHAT'";
+        String sql = "SELECT COUNT(*) FROM messages WHERE LOWER(meeting_code) = LOWER(?) AND message_type IN ('CHAT', 'FILE')";
         try (Connection conn = DBConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, meetingCode);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : 0;
             }
+        }
+    }
+
+    private void setNullableString(PreparedStatement ps, int idx, String val) throws SQLException {
+        if (val != null && !val.isBlank()) {
+            ps.setString(idx, val);
+        } else {
+            ps.setNull(idx, Types.VARCHAR);
         }
     }
 
@@ -116,6 +147,11 @@ public class MessageDAO {
         m.setRecipientName(rs.getString("recipient_name"));
         m.setMessageType(rs.getString("message_type"));
         m.setContent(rs.getString("content"));
+        m.setAttachmentName(rs.getString("attachment_name"));
+        m.setAttachmentStoredName(rs.getString("attachment_stored_name"));
+        m.setAttachmentMime(rs.getString("attachment_mime"));
+        long size = rs.getLong("attachment_size");
+        m.setAttachmentSize(rs.wasNull() ? null : size);
         m.setCreatedAt(rs.getTimestamp("created_at"));
         return m;
     }

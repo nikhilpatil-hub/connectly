@@ -1,6 +1,7 @@
 -- =============================================================================
--- Connectly — Complete MySQL 8.x Database Schema
--- Pure Classic Java (JDBC + Servlet + JSP + WebSocket) — NO Spring Boot
+-- Connectly — Complete MySQL 8.x Database Schema (v1.1)
+-- Pure Classic Java (JDBC + HikariCP + Jakarta Servlet 6.0 + JSP + WebSocket 2.1)
+-- NO Spring Boot
 -- =============================================================================
 
 CREATE DATABASE IF NOT EXISTS connectly
@@ -21,7 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
     created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
--- 2. Meetings Table (Instant & Scheduled Meetings)
+-- 2. Meetings Table (Instant, Scheduled, Passcode, Lock & Waiting Room)
 CREATE TABLE IF NOT EXISTS meetings (
     id            INT AUTO_INCREMENT PRIMARY KEY,
     meeting_code  VARCHAR(40)  NOT NULL UNIQUE,
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     host_user_id  INT          NULL,
     passcode      VARCHAR(40)  DEFAULT NULL,
     is_locked     TINYINT(1)   NOT NULL DEFAULT 0,
+    waiting_room  TINYINT(1)   NOT NULL DEFAULT 0,
     is_active     TINYINT(1)   NOT NULL DEFAULT 1,
     scheduled_at  DATETIME     NULL,
     ended_at      DATETIME     NULL,
@@ -39,7 +41,7 @@ CREATE TABLE IF NOT EXISTS meetings (
         ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
--- 3. Meeting History Table (Per-user joined/hosted log with duration)
+-- 3. Meeting History / Attendance Log (Per-user join/leave with duration)
 CREATE TABLE IF NOT EXISTS meeting_history (
     id               INT AUTO_INCREMENT PRIMARY KEY,
     user_id          INT         NOT NULL,
@@ -60,16 +62,20 @@ CREATE TABLE IF NOT EXISTS meeting_history (
     INDEX idx_history_code (meeting_code)
 ) ENGINE=InnoDB;
 
--- 4. Persistent Chat Messages Table (In-call Group Chat, DMs & Chat Hub)
+-- 4. Persistent Chat Messages Table (Group Chat, Private DMs & Secure Attachments)
 CREATE TABLE IF NOT EXISTS messages (
-    id              INT AUTO_INCREMENT PRIMARY KEY,
-    meeting_code    VARCHAR(40)  NOT NULL,
-    sender_user_id  INT          NULL,
-    sender_name     VARCHAR(100) NOT NULL,
-    recipient_name  VARCHAR(100) NULL,
-    message_type    VARCHAR(20)  NOT NULL DEFAULT 'CHAT',
-    content         TEXT         NOT NULL,
-    created_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    id                     INT AUTO_INCREMENT PRIMARY KEY,
+    meeting_code           VARCHAR(40)  NOT NULL,
+    sender_user_id         INT          NULL,
+    sender_name            VARCHAR(100) NOT NULL,
+    recipient_name         VARCHAR(100) NULL,
+    message_type           VARCHAR(20)  NOT NULL DEFAULT 'CHAT',
+    content                TEXT         NOT NULL,
+    attachment_name        VARCHAR(255) NULL,
+    attachment_stored_name VARCHAR(255) NULL,
+    attachment_mime        VARCHAR(120) NULL,
+    attachment_size        BIGINT       NULL,
+    created_at             TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_messages_sender
         FOREIGN KEY (sender_user_id) REFERENCES users(id)
         ON DELETE SET NULL,
@@ -77,24 +83,20 @@ CREATE TABLE IF NOT EXISTS messages (
 ) ENGINE=InnoDB;
 
 -- =============================================================================
--- Seed Demo Data (Demo Password is plain text below, BCrypt hashed in DB)
--- Demo Login 1: username=demo   | password=demo1234
--- Demo Login 2: username=rahul  | password=demo1234
--- Demo Login 3: username=priya  | password=demo1234
--- Note: hash below generated with BCrypt cost 10 for 'demo1234'
+-- Seed Demo Data (Password for all demo users: demo1234)
+-- Hash generated with BCrypt cost 10.
 -- =============================================================================
--- The app also auto-seeds/repairs demo passwords on startup if DB is empty.
 INSERT IGNORE INTO users (name, username, email, password_hash, avatar_color, bio) VALUES
-('Demo Host',  'demo',  'demo@connectly.app',  '$2a$10$4oFOLHubOLXZd4h1HaTV1ue/azjeqQQ6O0z3jkOHUwACiOehwYqMq', '#f97316', 'Full Stack Java Developer & Meeting Host'),
-('Rahul Sharma','rahul', 'rahul@connectly.app', '$2a$10$4oFOLHubOLXZd4h1HaTV1ue/azjeqQQ6O0z3jkOHUwACiOehwYqMq', '#3b82f6', 'Backend Engineer'),
-('Priya Verma', 'priya', 'priya@connectly.app', '$2a$10$4oFOLHubOLXZd4h1HaTV1ue/azjeqQQ6O0z3jkOHUwACiOehwYqMq', '#10b981', 'Product Designer');
+('Demo Host',    'demo',  'demo@connectly.app',  '$2a$10$4oFOLHubOLXZd4h1HaTV1ue/azjeqQQ6O0z3jkOHUwACiOehwYqMq', '#f97316', 'Senior Java Engineer & Meeting Host'),
+('Rahul Sharma', 'rahul', 'rahul@connectly.app', '$2a$10$4oFOLHubOLXZd4h1HaTV1ue/azjeqQQ6O0z3jkOHUwACiOehwYqMq', '#3b82f6', 'Backend Engineer'),
+('Priya Verma',  'priya', 'priya@connectly.app', '$2a$10$4oFOLHubOLXZd4h1HaTV1ue/azjeqQQ6O0z3jkOHUwACiOehwYqMq', '#10b981', 'Product Designer');
 
 -- Default General Chat Room + Sample Meetings
-INSERT IGNORE INTO meetings (meeting_code, title, description, host_user_id, is_active, scheduled_at) VALUES
-('lobby-chat',    'General Team Lounge',       'Open text chat room for everyone to collaborate anytime.', (SELECT id FROM users WHERE username='demo'), 1, NULL),
-('team-standup',  'Daily Engineering Standup', 'Quick morning sync for Java backend & WebRTC updates.',  (SELECT id FROM users WHERE username='demo'), 1, DATE_ADD(NOW(), INTERVAL 2 HOUR)),
-('project-demo',  'Final Year Project Review', 'Live demo of JDBC + Servlet + JSP video conferencing.',  (SELECT id FROM users WHERE username='demo'), 1, DATE_ADD(NOW(), INTERVAL 1 DAY)),
-('welcome-room',  'Welcome Demo Meeting',      'Try camera, mic, screen sharing, and chat right here!',  (SELECT id FROM users WHERE username='demo'), 1, NULL);
+INSERT IGNORE INTO meetings (meeting_code, title, description, host_user_id, is_active, waiting_room, scheduled_at) VALUES
+('lobby-chat',   'General Team Lounge',       'Open text & file chat channel for everyone to collaborate anytime.', (SELECT id FROM users WHERE username='demo'), 1, 0, NULL),
+('team-standup', 'Daily Engineering Standup', 'Quick morning sync for Java backend, WebRTC & release updates.',     (SELECT id FROM users WHERE username='demo'), 1, 0, DATE_ADD(NOW(), INTERVAL 2 HOUR)),
+('project-demo', 'Architecture Review Call',  'Live demo of JDBC, HikariCP, Servlets, WebSockets & Whiteboard.',    (SELECT id FROM users WHERE username='demo'), 1, 1, DATE_ADD(NOW(), INTERVAL 1 DAY)),
+('welcome-room', 'Welcome Demo Meeting',      'Try camera, mic, screen share, whiteboard, and file sharing here!',  (SELECT id FROM users WHERE username='demo'), 1, 0, NULL);
 
 INSERT INTO meeting_history (user_id, meeting_id, meeting_code, meeting_title, role, duration_seconds)
 SELECT u.id, m.id, m.meeting_code, m.title, 'HOST', 1420
@@ -103,11 +105,11 @@ WHERE u.username = 'demo'
 AND NOT EXISTS (SELECT 1 FROM meeting_history WHERE user_id = u.id AND meeting_code = 'welcome-room');
 
 INSERT INTO messages (meeting_code, sender_user_id, sender_name, message_type, content)
-SELECT 'lobby-chat', u.id, 'Demo Host', 'CHAT', 'Welcome to Connectly (Classic Java Edition)! Built with pure JDBC, Servlets, JSP, WebSockets & WebRTC — zero Spring Boot!'
+SELECT 'lobby-chat', u.id, 'Demo Host', 'CHAT', 'Welcome to Connectly! Pure Jakarta EE 10 (Servlets 6.0, JSP 3.1, JDBC + HikariCP, WebSocket 2.1, WebRTC) on Apache Tomcat 10.1 — zero Spring Boot.'
 FROM users u WHERE u.username = 'demo'
 AND NOT EXISTS (SELECT 1 FROM messages WHERE meeting_code = 'lobby-chat');
 
 INSERT INTO messages (meeting_code, sender_user_id, sender_name, message_type, content)
-SELECT 'welcome-room', u.id, 'Priya Verma', 'CHAT', 'Hey team! Audio and video quality looks super crisp today.'
+SELECT 'welcome-room', u.id, 'Priya Verma', 'CHAT', 'Hey team! Audio, video, and live whiteboard look super crisp today.'
 FROM users u WHERE u.username = 'priya'
 AND NOT EXISTS (SELECT 1 FROM messages WHERE meeting_code = 'welcome-room');

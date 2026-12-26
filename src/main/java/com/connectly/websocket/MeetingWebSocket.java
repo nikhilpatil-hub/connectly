@@ -34,9 +34,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Pure Jakarta WebSocket 2.1 Java WebSocket endpoint for WebRTC signaling, live chat,
- * participant presence, reactions, and host controls.
- * Runs natively inside Apache Tomcat 10.1 — zero Spring Boot required.
+ * Jakarta WebSocket 2.1 endpoint for WebRTC signaling, live chat, attachment broadcasts,
+ * waiting-room admit/reject workflows, collaborative whiteboard sync, reactions, and host controls.
+ * Runs natively on Apache Tomcat 10.1 — zero Spring Boot required.
  */
 @ServerEndpoint(value = "/ws/meet/{roomCode}", configurator = MeetingWebSocket.HttpSessionConfigurator.class)
 public class MeetingWebSocket {
@@ -63,7 +63,7 @@ public class MeetingWebSocket {
             closeWithError(session, "Invalid meeting room code.");
             return;
         }
-        session.setMaxTextMessageBufferSize(512 * 1024); // Allow large SDP offers/answers
+        session.setMaxTextMessageBufferSize(512 * 1024);
         session.getUserProperties().put("roomCode", roomCode);
         Object hs = config.getUserProperties().get(HTTP_SESSION_KEY);
         if (hs != null) {
@@ -94,6 +94,9 @@ public class MeetingWebSocket {
             case "chat":
                 handleChat(session, msg);
                 break;
+            case "file-message":
+                handleFileMessageBroadcast(session, msg);
+                break;
             case "typing":
                 handleTyping(session, msg);
                 break;
@@ -102,6 +105,15 @@ public class MeetingWebSocket {
                 break;
             case "reaction":
                 handleReaction(session, msg);
+                break;
+            case "wb-stroke":
+                handleWhiteboardStroke(session, msg);
+                break;
+            case "wb-undo":
+                handleWhiteboardUndo(session);
+                break;
+            case "wb-clear":
+                handleWhiteboardClear(session);
                 break;
             case "host-action":
                 handleHostAction(session, msg);
@@ -115,13 +127,12 @@ public class MeetingWebSocket {
     }
 
     private void handleJoin(Session session, JsonObject msg) {
-        // Ignore duplicate join on same session
         if (RoomRegistry.getPeerBySessionId(session.getId()) != null) return;
 
         String roomCode = (String) session.getUserProperties().get("roomCode");
         if (roomCode == null) return;
 
-        String mode = getStr(msg, "mode", "meet"); // "meet" or "chat"
+        String mode = getStr(msg, "mode", "meet");
         HttpSession httpSession = (HttpSession) session.getUserProperties().get(HTTP_SESSION_KEY);
 
         Integer userId = null;
@@ -135,9 +146,7 @@ public class MeetingWebSocket {
                 if (uid instanceof Integer) userId = (Integer) uid;
                 if (uname instanceof String) sessionName = (String) uname;
                 if (ucolor instanceof String) avatarColor = (String) ucolor;
-            } catch (IllegalStateException ignored) {
-                // HTTP session invalidated
-            }
+            } catch (IllegalStateException ignored) {}
         }
 
         String requestedName = ValidationUtil.trim(getStr(msg, "displayName", ""));
@@ -159,16 +168,16 @@ public class MeetingWebSocket {
         }
 
         RoomState room = RoomRegistry.getOrCreateRoom(roomCode);
-        if (meeting != null && meeting.isLocked()) {
-            room.setLocked(true);
+        if (meeting != null) {
+            if (meeting.isLocked()) room.setLocked(true);
+            if (meeting.isWaitingRoom()) room.setWaitingRoom(true);
         }
 
-        // If first peer in room and no registered host, grant temporary host badge in meeting mode
         if (!isHost && "meet".equals(mode) && room.getPeers().isEmpty() && (meeting == null || meeting.getHostUserId() == null)) {
             isHost = true;
         }
 
-        // Enforce room lock for non-host users joining video call
+        // Enforce room lock for non-hosts
         if ("meet".equals(mode) && room.isLocked() && !isHost) {
             JsonObject err = new JsonObject();
             err.addProperty("type", "error");
@@ -178,7 +187,7 @@ public class MeetingWebSocket {
             return;
         }
 
-        // Enforce passcode if set and user isn't host
+        // Enforce passcode if set and not host
         if ("meet".equals(mode) && meeting != null && meeting.isPasscodeProtected() && !isHost) {
             String supplied = getStr(msg, "passcode", "");
             if (!meeting.getPasscode().equals(supplied)) {
@@ -191,22 +200,41 @@ public class MeetingWebSocket {
             }
         }
 
-        // Reactivate if host joins a previously ended meeting
-        if (isHost && meeting != null && !meeting.isActive()) {
-            try {
-                meetingDAO.reactivateMeeting(roomCode);
-            } catch (SQLException ignored) {}
-        }
-
         String peerId = UUID.randomUUID().toString().substring(0, 12);
         Peer peer = new Peer(peerId, session, roomCode, displayName, userId, avatarColor, isHost);
         peer.setAudioEnabled(getBool(msg, "audioEnabled", true));
         peer.setVideoEnabled(getBool(msg, "videoEnabled", true));
+        session.getUserProperties().put("mode", mode);
 
-        // Record history row for logged-in user joining a video meeting
-        if ("meet".equals(mode) && userId != null && meeting != null) {
+        // Waiting Room isolation: non-hosts wait in pendingPeers until admitted by host
+        if ("meet".equals(mode) && room.isWaitingRoom() && !isHost) {
+            RoomRegistry.addPendingPeer(peer);
+            JsonObject waitingAck = new JsonObject();
+            waitingAck.addProperty("type", "waiting-pending");
+            waitingAck.addProperty("peerId", peerId);
+            waitingAck.addProperty("meetingTitle", meeting != null ? meeting.getTitle() : "Meeting " + roomCode);
+            peer.send(GSON.toJson(waitingAck));
+
+            JsonObject notifyHost = new JsonObject();
+            notifyHost.addProperty("type", "waiting-request");
+            notifyHost.add("peer", peer.toJson());
+            RoomRegistry.broadcastToHosts(roomCode, GSON.toJson(notifyHost));
+            return;
+        }
+
+        completeJoin(peer, meeting, room, mode);
+    }
+
+    private void completeJoin(Peer peer, Meeting meeting, RoomState room, String mode) {
+        String roomCode = peer.getRoomCode();
+
+        if (peer.isHost() && meeting != null && !meeting.isActive()) {
+            try { meetingDAO.reactivateMeeting(roomCode); } catch (SQLException ignored) {}
+        }
+
+        if ("meet".equals(mode) && peer.getUserId() != null && meeting != null) {
             try {
-                int historyId = meetingDAO.recordHistoryJoin(userId, meeting, isHost ? "HOST" : "PARTICIPANT");
+                int historyId = meetingDAO.recordHistoryJoin(peer.getUserId(), meeting, peer.isHost() ? "HOST" : "PARTICIPANT");
                 peer.setHistoryId(historyId);
             } catch (SQLException e) {
                 System.err.println("[MeetingWebSocket] history insert failed: " + e.getMessage());
@@ -214,18 +242,22 @@ public class MeetingWebSocket {
         }
 
         List<Peer> existingPeers = RoomRegistry.getPeersSnapshot(roomCode);
-        RoomRegistry.addPeer(peer);
+        // Remove self if coming via admitPendingPeer
+        existingPeers.removeIf(p -> p.getPeerId().equals(peer.getPeerId()));
+        if (!room.getPeers().containsKey(peer.getPeerId())) {
+            RoomRegistry.addPeer(peer);
+        }
 
-        // Send welcome packet with existing peers + persisted chat history from JDBC
         JsonObject welcome = new JsonObject();
         welcome.addProperty("type", "welcome");
-        welcome.addProperty("peerId", peerId);
+        welcome.addProperty("peerId", peer.getPeerId());
         welcome.addProperty("roomCode", roomCode);
         welcome.addProperty("meetingTitle", meeting != null ? meeting.getTitle() : "Meeting " + roomCode);
-        welcome.addProperty("isHost", isHost);
+        welcome.addProperty("isHost", peer.isHost());
         welcome.addProperty("isLocked", room.isLocked());
-        welcome.addProperty("displayName", displayName);
-        welcome.addProperty("avatarColor", avatarColor);
+        welcome.addProperty("waitingRoom", room.isWaitingRoom());
+        welcome.addProperty("displayName", peer.getDisplayName());
+        welcome.addProperty("avatarColor", peer.getAvatarColor());
 
         JsonArray peersArr = new JsonArray();
         for (Peer p : existingPeers) {
@@ -233,9 +265,19 @@ public class MeetingWebSocket {
         }
         welcome.add("peers", peersArr);
 
+        // Send pending waiting room queue to hosts
+        if (peer.isHost()) {
+            JsonArray pendingArr = new JsonArray();
+            for (Peer wp : RoomRegistry.getPendingSnapshot(roomCode)) {
+                pendingArr.add(wp.toJson());
+            }
+            welcome.add("pendingPeers", pendingArr);
+        }
+
+        // Send persisted JDBC chat history (including file attachments)
         JsonArray historyArr = new JsonArray();
         try {
-            List<ChatMessage> dbMessages = messageDAO.getByRoom(roomCode, displayName, 120);
+            List<ChatMessage> dbMessages = messageDAO.getByRoom(roomCode, peer.getDisplayName(), 120);
             for (ChatMessage cm : dbMessages) {
                 historyArr.add(chatToJson(cm, null));
             }
@@ -243,45 +285,45 @@ public class MeetingWebSocket {
             System.err.println("[MeetingWebSocket] Failed to load chat history: " + e.getMessage());
         }
         welcome.add("chatHistory", historyArr);
+
+        // Send current collaborative whiteboard snapshot for late joiners
+        if ("meet".equals(mode)) {
+            welcome.add("whiteboard", room.getWhiteboardSnapshot());
+        }
+
         peer.send(GSON.toJson(welcome));
 
-        // Broadcast new peer joined to everyone else
         JsonObject joined = new JsonObject();
         joined.addProperty("type", "peer-joined");
         joined.add("peer", peer.toJson());
-        RoomRegistry.broadcast(roomCode, GSON.toJson(joined), peerId);
+        RoomRegistry.broadcast(roomCode, GSON.toJson(joined), peer.getPeerId());
 
-        // Broadcast lightweight system notice for video call joins
         if ("meet".equals(mode)) {
             JsonObject sysMsg = new JsonObject();
             sysMsg.addProperty("type", "system");
-            sysMsg.addProperty("content", displayName + " joined the meeting");
+            sysMsg.addProperty("content", peer.getDisplayName() + " joined the meeting");
             sysMsg.addProperty("time", nowTime());
-            RoomRegistry.broadcast(roomCode, GSON.toJson(sysMsg), peerId);
+            RoomRegistry.broadcast(roomCode, GSON.toJson(sysMsg), peer.getPeerId());
         }
     }
 
     private void handleSignal(Session session, JsonObject msg) {
-        Peer sender = RoomRegistry.getPeerBySessionId(session.getId());
+        Peer sender = activePeer(session);
         if (sender == null) return;
-
         String targetPeerId = getStr(msg, "to", "");
         if (targetPeerId.isEmpty()) return;
-
         Peer target = RoomRegistry.getPeer(sender.getRoomCode(), targetPeerId);
         if (target == null) return;
 
         JsonObject relay = new JsonObject();
         relay.addProperty("type", "signal");
         relay.addProperty("from", sender.getPeerId());
-        if (msg.has("data")) {
-            relay.add("data", msg.get("data"));
-        }
+        if (msg.has("data")) relay.add("data", msg.get("data"));
         target.send(GSON.toJson(relay));
     }
 
     private void handleChat(Session session, JsonObject msg) {
-        Peer sender = RoomRegistry.getPeerBySessionId(session.getId());
+        Peer sender = activePeer(session);
         if (sender == null) return;
 
         String content = ValidationUtil.trim(getStr(msg, "content", ""));
@@ -293,9 +335,7 @@ public class MeetingWebSocket {
         Peer recipientPeer = null;
         if (!recipientPeerId.isEmpty() && !"everyone".equalsIgnoreCase(recipientPeerId)) {
             recipientPeer = RoomRegistry.getPeer(sender.getRoomCode(), recipientPeerId);
-            if (recipientPeer != null) {
-                recipientName = recipientPeer.getDisplayName();
-            }
+            if (recipientPeer != null) recipientName = recipientPeer.getDisplayName();
         }
 
         ChatMessage cm = new ChatMessage();
@@ -312,6 +352,30 @@ public class MeetingWebSocket {
             System.err.println("[MeetingWebSocket] Failed to persist chat message: " + e.getMessage());
         }
 
+        broadcastChatMessage(sender, cm, recipientPeer);
+    }
+
+    /** Re-broadcasts a securely uploaded file message that FileUploadServlet already validated & saved in DB. */
+    private void handleFileMessageBroadcast(Session session, JsonObject msg) {
+        Peer sender = activePeer(session);
+        if (sender == null) return;
+        String storedName = ValidationUtil.trim(getStr(msg, "storedName", ""));
+        if (storedName.isEmpty()) return;
+
+        try {
+            ChatMessage cm = messageDAO.findByStoredAttachment(storedName);
+            if (cm == null || !cm.getMeetingCode().equalsIgnoreCase(sender.getRoomCode())) return;
+            String recipientPeerId = ValidationUtil.trim(getStr(msg, "recipientPeerId", ""));
+            Peer recipientPeer = (!recipientPeerId.isEmpty() && !"everyone".equalsIgnoreCase(recipientPeerId))
+                    ? RoomRegistry.getPeer(sender.getRoomCode(), recipientPeerId)
+                    : null;
+            broadcastChatMessage(sender, cm, recipientPeer);
+        } catch (SQLException e) {
+            System.err.println("[MeetingWebSocket] file-message lookup failed: " + e.getMessage());
+        }
+    }
+
+    private void broadcastChatMessage(Peer sender, ChatMessage cm, Peer recipientPeer) {
         JsonObject out = chatToJson(cm, sender.getPeerId());
         out.addProperty("avatarColor", sender.getAvatarColor());
         out.addProperty("recipientPeerId", recipientPeer != null ? recipientPeer.getPeerId() : "");
@@ -328,7 +392,7 @@ public class MeetingWebSocket {
     }
 
     private void handleTyping(Session session, JsonObject msg) {
-        Peer sender = RoomRegistry.getPeerBySessionId(session.getId());
+        Peer sender = activePeer(session);
         if (sender == null) return;
         JsonObject out = new JsonObject();
         out.addProperty("type", "typing");
@@ -339,21 +403,17 @@ public class MeetingWebSocket {
     }
 
     private void handleMediaState(Session session, JsonObject msg) {
-        Peer sender = RoomRegistry.getPeerBySessionId(session.getId());
+        Peer sender = activePeer(session);
         if (sender == null) return;
         if (msg.has("audioEnabled")) sender.setAudioEnabled(getBool(msg, "audioEnabled", sender.isAudioEnabled()));
         if (msg.has("videoEnabled")) sender.setVideoEnabled(getBool(msg, "videoEnabled", sender.isVideoEnabled()));
         if (msg.has("screenSharing")) sender.setScreenSharing(getBool(msg, "screenSharing", sender.isScreenSharing()));
         if (msg.has("handRaised")) sender.setHandRaised(getBool(msg, "handRaised", sender.isHandRaised()));
-
-        JsonObject out = new JsonObject();
-        out.addProperty("type", "media-state");
-        out.add("peer", sender.toJson());
-        RoomRegistry.broadcast(sender.getRoomCode(), GSON.toJson(out), null);
+        broadcastPeerState(sender.getRoomCode(), sender);
     }
 
     private void handleReaction(Session session, JsonObject msg) {
-        Peer sender = RoomRegistry.getPeerBySessionId(session.getId());
+        Peer sender = activePeer(session);
         if (sender == null) return;
         String emoji = getStr(msg, "emoji", "");
         if (emoji.isEmpty() || emoji.length() > 16) return;
@@ -366,15 +426,90 @@ public class MeetingWebSocket {
         RoomRegistry.broadcast(sender.getRoomCode(), GSON.toJson(out), null);
     }
 
+    private void handleWhiteboardStroke(Session session, JsonObject msg) {
+        Peer sender = activePeer(session);
+        if (sender == null || !msg.has("stroke") || !msg.get("stroke").isJsonObject()) return;
+        RoomState room = RoomRegistry.getRoom(sender.getRoomCode());
+        if (room == null) return;
+        JsonObject stroke = msg.getAsJsonObject("stroke");
+        stroke.addProperty("by", sender.getPeerId());
+        room.addStroke(stroke);
+
+        JsonObject out = new JsonObject();
+        out.addProperty("type", "wb-stroke");
+        out.add("stroke", stroke);
+        RoomRegistry.broadcast(sender.getRoomCode(), GSON.toJson(out), sender.getPeerId());
+    }
+
+    private void handleWhiteboardUndo(Session session) {
+        Peer sender = activePeer(session);
+        if (sender == null) return;
+        RoomState room = RoomRegistry.getRoom(sender.getRoomCode());
+        if (room == null || !room.undoLastStroke()) return;
+
+        JsonObject out = new JsonObject();
+        out.addProperty("type", "wb-sync");
+        out.add("whiteboard", room.getWhiteboardSnapshot());
+        RoomRegistry.broadcast(sender.getRoomCode(), GSON.toJson(out), null);
+    }
+
+    private void handleWhiteboardClear(Session session) {
+        Peer sender = activePeer(session);
+        if (sender == null) return;
+        RoomState room = RoomRegistry.getRoom(sender.getRoomCode());
+        if (room == null) return;
+        room.clearWhiteboard();
+
+        JsonObject out = new JsonObject();
+        out.addProperty("type", "wb-clear");
+        out.addProperty("by", sender.getDisplayName());
+        RoomRegistry.broadcast(sender.getRoomCode(), GSON.toJson(out), null);
+    }
+
     private void handleHostAction(Session session, JsonObject msg) {
-        Peer host = RoomRegistry.getPeerBySessionId(session.getId());
+        Peer host = activePeer(session);
         if (host == null || !host.isHost()) return;
 
         String action = getStr(msg, "action", "");
         String targetPeerId = getStr(msg, "targetPeerId", "");
         String roomCode = host.getRoomCode();
+        RoomState room = RoomRegistry.getRoom(roomCode);
 
         switch (action) {
+            case "admit-peer": {
+                admitSinglePeer(roomCode, targetPeerId, room);
+                break;
+            }
+            case "admit-all": {
+                for (Peer wp : RoomRegistry.getPendingSnapshot(roomCode)) {
+                    admitSinglePeer(roomCode, wp.getPeerId(), room);
+                }
+                break;
+            }
+            case "reject-peer": {
+                Peer rejected = RoomRegistry.rejectPendingPeer(roomCode, targetPeerId);
+                if (rejected != null) {
+                    JsonObject cmd = new JsonObject();
+                    cmd.addProperty("type", "waiting-rejected");
+                    cmd.addProperty("by", host.getDisplayName());
+                    rejected.send(GSON.toJson(cmd));
+                    try { rejected.getSession().close(); } catch (IOException ignored) {}
+                    broadcastWaitingRemoved(roomCode, targetPeerId);
+                }
+                break;
+            }
+            case "toggle-waiting-room": {
+                if (room != null) {
+                    boolean next = !room.isWaitingRoom();
+                    room.setWaitingRoom(next);
+                    try { meetingDAO.setWaitingRoom(roomCode, next); } catch (SQLException ignored) {}
+                    JsonObject out = new JsonObject();
+                    out.addProperty("type", "waiting-room-state");
+                    out.addProperty("waitingRoom", next);
+                    RoomRegistry.broadcast(roomCode, GSON.toJson(out), null);
+                }
+                break;
+            }
             case "mute-peer": {
                 Peer target = RoomRegistry.getPeer(roomCode, targetPeerId);
                 if (target != null) {
@@ -406,20 +541,15 @@ public class MeetingWebSocket {
                     cmd.addProperty("type", "kicked");
                     cmd.addProperty("by", host.getDisplayName());
                     target.send(GSON.toJson(cmd));
-                    try {
-                        target.getSession().close();
-                    } catch (IOException ignored) {}
+                    try { target.getSession().close(); } catch (IOException ignored) {}
                 }
                 break;
             }
             case "toggle-lock": {
-                RoomState room = RoomRegistry.getRoom(roomCode);
                 if (room != null) {
                     boolean newLock = !room.isLocked();
                     room.setLocked(newLock);
-                    try {
-                        meetingDAO.setLocked(roomCode, newLock);
-                    } catch (SQLException ignored) {}
+                    try { meetingDAO.setLocked(roomCode, newLock); } catch (SQLException ignored) {}
                     JsonObject out = new JsonObject();
                     out.addProperty("type", "room-lock");
                     out.addProperty("isLocked", newLock);
@@ -429,17 +559,17 @@ public class MeetingWebSocket {
                 break;
             }
             case "end-meeting": {
-                try {
-                    meetingDAO.endMeeting(roomCode);
-                } catch (SQLException ignored) {}
+                try { meetingDAO.endMeeting(roomCode); } catch (SQLException ignored) {}
                 JsonObject out = new JsonObject();
                 out.addProperty("type", "meeting-ended");
                 out.addProperty("by", host.getDisplayName());
                 RoomRegistry.broadcast(roomCode, GSON.toJson(out), null);
+                for (Peer wp : RoomRegistry.getPendingSnapshot(roomCode)) {
+                    wp.send(GSON.toJson(out));
+                    try { wp.getSession().close(); } catch (IOException ignored) {}
+                }
                 for (Peer p : RoomRegistry.getPeersSnapshot(roomCode)) {
-                    try {
-                        p.getSession().close();
-                    } catch (IOException ignored) {}
+                    try { p.getSession().close(); } catch (IOException ignored) {}
                 }
                 break;
             }
@@ -448,10 +578,33 @@ public class MeetingWebSocket {
         }
     }
 
+    private void admitSinglePeer(String roomCode, String targetPeerId, RoomState room) {
+        if (room == null) return;
+        Peer admitted = RoomRegistry.admitPendingPeer(roomCode, targetPeerId);
+        if (admitted == null) return;
+        Meeting meeting = null;
+        try { meeting = meetingDAO.findByCode(roomCode); } catch (SQLException ignored) {}
+        String mode = (String) admitted.getSession().getUserProperties().getOrDefault("mode", "meet");
+        broadcastWaitingRemoved(roomCode, targetPeerId);
+        completeJoin(admitted, meeting, room, mode);
+    }
+
+    private void broadcastWaitingRemoved(String roomCode, String peerId) {
+        JsonObject out = new JsonObject();
+        out.addProperty("type", "waiting-removed");
+        out.addProperty("peerId", peerId);
+        RoomRegistry.broadcastToHosts(roomCode, GSON.toJson(out));
+    }
+
     @OnClose
     public void onClose(Session session) {
         Peer removed = RoomRegistry.removePeerBySessionId(session.getId());
         if (removed == null) return;
+
+        if (removed.isWaiting()) {
+            broadcastWaitingRemoved(removed.getRoomCode(), removed.getPeerId());
+            return;
+        }
 
         if (removed.getHistoryId() > 0) {
             meetingDAO.recordHistoryLeave(removed.getHistoryId(), removed.getDurationSeconds());
@@ -477,6 +630,12 @@ public class MeetingWebSocket {
         }
     }
 
+    /** Returns the sender only if they have been admitted (never grants active room actions to waiting peers). */
+    private Peer activePeer(Session session) {
+        Peer p = RoomRegistry.getPeerBySessionId(session.getId());
+        return (p != null && !p.isWaiting()) ? p : null;
+    }
+
     private void broadcastPeerState(String roomCode, Peer peer) {
         JsonObject out = new JsonObject();
         out.addProperty("type", "media-state");
@@ -496,6 +655,13 @@ public class MeetingWebSocket {
         obj.addProperty("content", cm.getContent());
         obj.addProperty("time", cm.getCreatedAt() != null ? cm.getFormattedTime() : nowTime());
         obj.addProperty("avatarColor", ValidationUtil.pickAvatarColor(cm.getSenderName()));
+        if (cm.hasAttachment()) {
+            obj.addProperty("attachmentName", cm.getAttachmentName());
+            obj.addProperty("attachmentStoredName", cm.getAttachmentStoredName());
+            obj.addProperty("attachmentMime", cm.getAttachmentMime() != null ? cm.getAttachmentMime() : "application/octet-stream");
+            obj.addProperty("attachmentSize", cm.getFormattedAttachmentSize());
+            obj.addProperty("isImage", cm.isImageAttachment());
+        }
         return obj;
     }
 
