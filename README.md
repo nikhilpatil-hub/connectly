@@ -15,22 +15,25 @@
 
 ```mermaid
 flowchart LR
-    Browser["Browser Client<br/>(WebRTC + Canvas + JS)"]
-    Tomcat["Apache Tomcat 10.1<br/>(Jakarta EE 10)"]
-    Filters["Security & Auth Filters<br/>(Headers, UTF-8, Session)"]
-    Servlets["Jakarta Servlets 6.0<br/>(Auth, Meet, Upload, CSV, ICS, Health)"]
-    WS["Jakarta WebSocket 2.1<br/>(/ws/meet/{code})"]
-    Pool["HikariCP Connection Pool<br/>(PreparedStatement DAOs)"]
+    PeerA["Browser A - WebRTC, Canvas, JS"]
+    PeerB["Browser B - WebRTC, Canvas, JS"]
+    Tomcat["Apache Tomcat 10.1 - Jakarta EE 10"]
+    Filters["Security & Auth Filters"]
+    Servlets["Jakarta Servlets 6.0"]
+    WS["Jakarta WebSocket 2.1"]
+    Pool["HikariCP Pool & JDBC DAOs"]
     DB[("MySQL 8.0")]
-    FS[("Local Upload Storage<br/>(UUID Filenames)")]
+    FS[("Local Upload Storage")]
 
-    Browser -->|"HTTP/HTTPS"| Tomcat
-    Browser <-->|"WebSocket (SDP/ICE, Chat, Whiteboard, Waiting Room)"| WS
-    Browser <-->|"Peer-to-Peer WebRTC Media"| Browser
+    PeerA -->|"HTTP / HTTPS"| Tomcat
+    PeerB -->|"HTTP / HTTPS"| Tomcat
+    PeerA <-->|"WebSocket: SDP, Chat, Board"| WS
+    PeerB <-->|"WebSocket: SDP, Chat, Board"| WS
+    PeerA <-->|"P2P WebRTC Audio & Video"| PeerB
     Tomcat --> Filters --> Servlets
     Servlets --> Pool --> DB
     WS --> Pool
-    Servlets -->|"Allowlisted Multipart Files"| FS
+    Servlets -->|"Allowlisted Files"| FS
 ```
 
 ---
