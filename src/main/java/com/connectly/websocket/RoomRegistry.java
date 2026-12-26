@@ -1,0 +1,172 @@
+package com.connectly.websocket;
+
+import com.google.gson.JsonObject;
+
+import jakarta.websocket.Session;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Thread-safe in-memory registry of active WebSocket meeting rooms and participants.
+ * Supports synchronized sends per session to avoid Tomcat's concurrent write exceptions.
+ */
+public final class RoomRegistry {
+
+    public static class Peer {
+        private final String peerId;
+        private final Session session;
+        private final String roomCode;
+        private String displayName;
+        private Integer userId;
+        private String avatarColor;
+        private boolean host;
+        private boolean audioEnabled = true;
+        private boolean videoEnabled = true;
+        private boolean screenSharing = false;
+        private boolean handRaised = false;
+        private int historyId = 0;
+        private final long joinedAtMillis = System.currentTimeMillis();
+
+        public Peer(String peerId, Session session, String roomCode, String displayName,
+                    Integer userId, String avatarColor, boolean host) {
+            this.peerId = peerId;
+            this.session = session;
+            this.roomCode = roomCode;
+            this.displayName = displayName;
+            this.userId = userId;
+            this.avatarColor = avatarColor != null && !avatarColor.isBlank() ? avatarColor : "#f97316";
+            this.host = host;
+        }
+
+        public String getPeerId() { return peerId; }
+        public Session getSession() { return session; }
+        public String getRoomCode() { return roomCode; }
+        public String getDisplayName() { return displayName; }
+        public void setDisplayName(String displayName) { this.displayName = displayName; }
+        public Integer getUserId() { return userId; }
+        public void setUserId(Integer userId) { this.userId = userId; }
+        public String getAvatarColor() { return avatarColor; }
+        public void setAvatarColor(String avatarColor) { this.avatarColor = avatarColor; }
+        public boolean isHost() { return host; }
+        public void setHost(boolean host) { this.host = host; }
+        public boolean isAudioEnabled() { return audioEnabled; }
+        public void setAudioEnabled(boolean audioEnabled) { this.audioEnabled = audioEnabled; }
+        public boolean isVideoEnabled() { return videoEnabled; }
+        public void setVideoEnabled(boolean videoEnabled) { this.videoEnabled = videoEnabled; }
+        public boolean isScreenSharing() { return screenSharing; }
+        public void setScreenSharing(boolean screenSharing) { this.screenSharing = screenSharing; }
+        public boolean isHandRaised() { return handRaised; }
+        public void setHandRaised(boolean handRaised) { this.handRaised = handRaised; }
+        public int getHistoryId() { return historyId; }
+        public void setHistoryId(int historyId) { this.historyId = historyId; }
+
+        public int getDurationSeconds() {
+            return (int) Math.max(0, (System.currentTimeMillis() - joinedAtMillis) / 1000L);
+        }
+
+        public JsonObject toJson() {
+            JsonObject obj = new JsonObject();
+            obj.addProperty("peerId", peerId);
+            obj.addProperty("displayName", displayName);
+            obj.addProperty("avatarColor", avatarColor);
+            obj.addProperty("isHost", host);
+            obj.addProperty("audioEnabled", audioEnabled);
+            obj.addProperty("videoEnabled", videoEnabled);
+            obj.addProperty("screenSharing", screenSharing);
+            obj.addProperty("handRaised", handRaised);
+            return obj;
+        }
+
+        public void send(String jsonText) {
+            if (session == null || !session.isOpen()) return;
+            synchronized (session) {
+                try {
+                    session.getBasicRemote().sendText(jsonText);
+                } catch (IOException | IllegalStateException e) {
+                    System.err.println("[RoomRegistry] Failed to send to peer " + peerId + ": " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    public static class RoomState {
+        private final String roomCode;
+        private final Map<String, Peer> peers = new ConcurrentHashMap<>();
+        private volatile boolean locked = false;
+
+        public RoomState(String roomCode) {
+            this.roomCode = roomCode;
+        }
+
+        public String getRoomCode() { return roomCode; }
+        public Map<String, Peer> getPeers() { return peers; }
+        public boolean isLocked() { return locked; }
+        public void setLocked(boolean locked) { this.locked = locked; }
+    }
+
+    private static final Map<String, RoomState> ROOMS = new ConcurrentHashMap<>();
+    private static final Map<String, Peer> PEERS_BY_SESSION = new ConcurrentHashMap<>();
+
+    private RoomRegistry() {}
+
+    public static RoomState getOrCreateRoom(String roomCode) {
+        return ROOMS.computeIfAbsent(roomCode.toLowerCase(), RoomState::new);
+    }
+
+    public static RoomState getRoom(String roomCode) {
+        return roomCode == null ? null : ROOMS.get(roomCode.toLowerCase());
+    }
+
+    public static int getActiveCount(String roomCode) {
+        RoomState r = getRoom(roomCode);
+        return r == null ? 0 : r.getPeers().size();
+    }
+
+    public static void addPeer(Peer peer) {
+        RoomState room = getOrCreateRoom(peer.getRoomCode());
+        room.getPeers().put(peer.getPeerId(), peer);
+        PEERS_BY_SESSION.put(peer.getSession().getId(), peer);
+    }
+
+    public static Peer getPeerBySessionId(String sessionId) {
+        return PEERS_BY_SESSION.get(sessionId);
+    }
+
+    public static Peer getPeer(String roomCode, String peerId) {
+        RoomState room = getRoom(roomCode);
+        return room == null ? null : room.getPeers().get(peerId);
+    }
+
+    public static Peer removePeerBySessionId(String sessionId) {
+        Peer peer = PEERS_BY_SESSION.remove(sessionId);
+        if (peer == null) return null;
+        RoomState room = ROOMS.get(peer.getRoomCode().toLowerCase());
+        if (room != null) {
+            room.getPeers().remove(peer.getPeerId());
+            if (room.getPeers().isEmpty()) {
+                ROOMS.remove(peer.getRoomCode().toLowerCase());
+            }
+        }
+        return peer;
+    }
+
+    public static List<Peer> getPeersSnapshot(String roomCode) {
+        RoomState room = getRoom(roomCode);
+        if (room == null) return List.of();
+        return new ArrayList<>(room.getPeers().values());
+    }
+
+    public static void broadcast(String roomCode, String jsonText, String excludePeerId) {
+        RoomState room = getRoom(roomCode);
+        if (room == null) return;
+        Collection<Peer> snapshot = new ArrayList<>(room.getPeers().values());
+        for (Peer p : snapshot) {
+            if (excludePeerId != null && excludePeerId.equals(p.getPeerId())) continue;
+            p.send(jsonText);
+        }
+    }
+}
